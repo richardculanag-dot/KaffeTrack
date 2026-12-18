@@ -1,5 +1,5 @@
 <div class="space-y-6">
-    <x-page-header description="Accounts for everyone who uses KaffeTrack. Managers can access everything; staff use the POS, order queue, cash drawer and stock-out screens.">
+    <x-page-header description="Accounts for everyone who uses KaffeTrack. Managers (Owner, Manager, Supervisor) can access all modules and approve refunds via PIN; Staff (Barista / Cashier) operate the POS, embedded queue, cash drawer, and bar stock-out.">
         <x-slot:actions>
             <button type="button" class="btn-primary" wire:click="create"><x-icon name="plus" class="size-4" /> Add user</button>
         </x-slot:actions>
@@ -65,7 +65,7 @@
             <fieldset>
                 <legend class="field-label">Role <span class="text-danger-600">*</span></legend>
                 <div class="grid grid-cols-2 gap-2">
-                    @foreach (['staff' => 'Staff', 'manager' => 'Manager'] as $r => $label)
+                    @foreach (['staff' => 'Staff (Barista / Cashier)', 'manager' => 'Manager (Owner / Supervisor)'] as $r => $label)
                         <label class="cursor-pointer rounded-xl border-2 px-3 py-2.5 text-center text-sm font-semibold transition {{ ($form['role'] ?? '') === $r ? 'border-leaf-600 bg-leaf-50' : 'border-sage-200' }}">
                             <input type="radio" class="sr-only" wire:model.live="form.role" value="{{ $r }}"> {{ $label }}
                         </label>

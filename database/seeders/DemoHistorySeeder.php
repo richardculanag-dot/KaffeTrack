@@ -9,7 +9,6 @@ use App\Models\Income;
 use App\Models\InventoryItem;
 use App\Models\ItemUsage;
 use App\Models\ProductVariant;
-use App\Models\StockBatch;
 use App\Models\Supplier;
 use App\Models\User;
 use App\Services\InventoryService;
@@ -19,20 +18,13 @@ use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 
 /**
- * Generates realistic, deterministic demo history so the dashboard, finance and reports
- * have meaningful data on day one.
+ * Generates realistic, deterministic demo history for HEIM Café Bangkal:
+ *  • Sales (90 days): upfront-paid orders (Cash, E-wallet [GCash/Maya/QR Ph], Bank transfer [BDO/BPI/UnionBank]),
+ *    1-step completion timestamps, dine-in tables 1..8, and manager-approved refunds. Zero card payments or unpaid orders.
+ *  • Inventory (21 days): deliveries, FEFO stock-outs, and bar depletions across all 32 specific raw ingredients & packaging items.
+ *  • Finance: operating costs (Rent, Davao Light, DCWD, Fiber, Payroll, Supplies, Maintenance) + café pop-up/catering income.
  *
- *  • Sales (default 90 days): cash shifts, orders, items, add-ons, payments, a few cancellations
- *    and manager-approved refunds — written with BULK inserts so seeding a remote Supabase
- *    database takes seconds instead of many minutes.
- *  • Inventory (default 21 days): goes through the real InventoryService (deliveries, stock outs,
- *    depletions), so the ledger, batches and on-hand counts are guaranteed consistent.
- *  • Finance: monthly rent, payroll, utilities and other operating costs + a few other incomes.
- *
- * History ends YESTERDAY; today starts clean with no open shift, so the first thing a
- * demo shows is opening the cash drawer.
- *
- * Tunables (.env): SEED_DEMO_DAYS=90, SEED_INVENTORY_DAYS=21
+ * History ends YESTERDAY; today starts clean with no open shift so live testing begins by opening the cash drawer.
  */
 class DemoHistorySeeder extends Seeder
 {
@@ -40,8 +32,8 @@ class DemoHistorySeeder extends Seeder
 
     public function run(): void
     {
-        mt_srand(20261010); // deterministic: the same demo data every time
-        $clock = Carbon::getTestNow(); // normally null (real time); kept so a fixed test date stays fixed
+        mt_srand(20261010);
+        $clock = Carbon::getTestNow();
 
         $days = (int) env('SEED_DEMO_DAYS', 90);
         $invDays = min($days, (int) env('SEED_INVENTORY_DAYS', 21));
@@ -50,10 +42,10 @@ class DemoHistorySeeder extends Seeder
         $managers = User::where('role', 'manager')->orderBy('id')->get();
         $staff = User::where('role', 'staff')->orderBy('id')->get();
 
-        $this->command?->info("Generating {$days} days of sales…");
+        $this->command?->info("Generating {$days} days of HEIM Café sales…");
         $this->seedSales($start, $days, $managers, $staff);
 
-        $this->command?->info("Simulating {$invDays} days of inventory activity…");
+        $this->command?->info("Simulating {$invDays} days of BOM inventory activity…");
         $this->seedInventory(today()->subDays($invDays), $invDays, $managers->first(), $staff);
 
         $this->command?->info('Recording operating expenses and other income…');
@@ -71,13 +63,17 @@ class DemoHistorySeeder extends Seeder
         $variants = ProductVariant::with('product.addons', 'product.category')->get()
             ->filter(fn ($v) => $v->product)->values();
 
-        // Popularity weights per product (bigger = ordered more often).
         $popularity = [
-            'Spanish Latte' => 14, 'Café Latte' => 12, 'Americano' => 11, 'Caramel Macchiato' => 10,
-            'Java Chip Frappé' => 8, 'Matcha Latte' => 8, 'Mocha' => 7, 'Cappuccino' => 6, 'Caramel Frappé' => 6,
-            'Calamansi Iced Tea' => 6, 'Butter Croissant' => 7, 'Ensaymada' => 5, 'Banana Bread' => 5,
-            'Dark Chocolate' => 4, 'Matcha Cream Frappé' => 4, 'Chocolate Chip Cookie' => 5,
-            'Blueberry Cheesecake' => 3, 'Strawberry Milk' => 3, 'Davao Pour-Over' => 2, 'Chamomile' => 2,
+            'Spanish Latte' => 14, 'Latte' => 11, 'Americano' => 11, 'Cinnamon Oat Latte' => 10,
+            'Solace' => 9, 'Spanish Cold Brew' => 9, 'Matcha Oat Latte' => 9, 'Seasalt Matcha Oat Latte' => 8,
+            'Lychee Apple' => 8, 'Passion Fruit' => 7, 'Milo Dino' => 8, 'Chocolate Cookie' => 7,
+            'Strawberry Cream' => 7, 'Caramel Latte' => 7, 'Mocha' => 6, 'Cold Brew Latte' => 6,
+            'Iced Matcha' => 6, 'Salted Cream' => 6, 'Cookie Latte' => 5, 'Honey Oat Latte' => 5,
+            'Choco' => 5, 'Berry Fizz' => 5, 'Apple Fizz' => 5, 'Strawberry Cream Matcha' => 5,
+            'Cold Brew' => 5, 'Hazel Nut Mocha' => 4, 'Cinnamon Latte' => 4, 'Bottled Spanish Cold Brew' => 4,
+            'Strawberry' => 4, 'Orange' => 4, 'Lemon Ginger Fizz' => 4, 'Hot Matcha Latte' => 4,
+            'Hojicha' => 4, 'Strawberry Cream Cookie' => 4, 'Orange Espresso' => 3, 'Orange Cold Brew' => 3,
+            'Lychee Apple Cold Brew' => 3,
         ];
         $pool = [];
         foreach ($variants as $v) {
@@ -108,7 +104,6 @@ class DemoHistorySeeder extends Seeder
             $orders = $items = $itemAddons = $payments = $refunds = [];
             $cashSales = $cashRefunds = 0.0;
 
-            // Volume: weekends busier, paydays (15th / 30th) busier, gentle upward trend.
             $base = $day->isWeekend() ? 46 : 32;
             if (in_array($day->day, [15, 16, 30, 31])) {
                 $base += 10;
@@ -161,52 +156,57 @@ class DemoHistorySeeder extends Seeder
                 };
                 $t = OrderPricing::compute($subtotal, $discount, true, 12);
 
+                // All POS orders are paid upfront before preparation; ~0.6% later receive a manager-approved refund.
                 $outcome = mt_rand(1, 1000);
-                $status = $outcome <= 15 ? 'cancelled' : ($outcome <= 20 ? 'refunded' : 'completed');
+                $status = $outcome <= 6 ? 'refunded' : 'completed';
                 $type = mt_rand(1, 100) <= 58 ? 'takeout' : 'dine_in';
-                $readyAt = $at->copy()->addMinutes(mt_rand(3, 9));
-                $completedAt = $readyAt->copy()->addMinutes(mt_rand(1, 4));
+                $completedAt = $at->copy()->addMinutes(mt_rand(3, 9));
                 $orderNumber = 'ORD-'.$at->format('Ymd').'-'.str_pad((string) ($q + 1), 4, '0', STR_PAD_LEFT);
+                $custName = mt_rand(1, 100) <= 48 ? $this->customerName() : null;
 
                 $orders[] = [
                     'id' => $orderId, 'order_number' => $orderNumber, 'queue_number' => $q + 1,
                     'user_id' => $cashier->id, 'cash_shift_id' => $shiftId, 'order_type' => $type,
-                    'customer_name' => mt_rand(1, 100) <= 45 ? $this->customerName() : null,
-                    'table_number' => $type === 'dine_in' ? (string) mt_rand(1, 12) : null,
+                    'customer_name' => $custName,
+                    'table_number' => $type === 'dine_in' ? (string) mt_rand(1, 8) : null,
                     'status' => $status,
-                    'payment_status' => $status === 'cancelled' ? 'unpaid' : ($status === 'refunded' ? 'refunded' : 'paid'),
+                    'payment_status' => $status === 'refunded' ? 'refunded' : 'paid',
                     'subtotal' => $t['subtotal'], 'discount_id' => $discount?->id, 'discount_name' => $discount?->name,
                     'discount_id_number' => $discount?->requires_id ? 'ID-'.mt_rand(100000, 999999) : null,
                     'discount_amount' => $t['discount_amount'], 'vatable_sales' => $t['vatable_sales'],
                     'vat_amount' => $t['vat_amount'], 'vat_exempt_sales' => $t['vat_exempt_sales'], 'total_amount' => $t['total_amount'],
                     'notes' => null,
-                    'ready_at' => $status === 'cancelled' ? null : $readyAt,
-                    'completed_at' => $status === 'cancelled' ? null : $completedAt,
-                    'cancelled_at' => $status === 'cancelled' ? $at->copy()->addMinutes(2) : null,
-                    'cancel_reason' => $status === 'cancelled' ? collect(['Customer changed mind', 'Wrong order entered', 'Customer left'])->random() : null,
+                    'ready_at' => $completedAt,
+                    'completed_at' => $completedAt,
+                    'cancelled_at' => null,
+                    'cancel_reason' => null,
                     'created_at' => $at, 'updated_at' => $completedAt,
                 ];
                 $items = array_merge($items, $orderItems);
 
                 $this->audit($at, $cashier, 'sales', 'order_placed', "Placed order {$orderNumber} (Queue #".($q + 1).') — '.peso($t['total_amount']), 'order', $orderId);
 
-                if ($status === 'cancelled') {
-                    $this->audit($at->copy()->addMinutes(2), $cashier, 'sales', 'cancelled', "Cancelled order {$orderNumber}", 'order', $orderId);
-
-                    continue;
-                }
-
-                // Payment
+                // HEIM Café verified payment methods only: Cash, E-wallet (GCash/Maya/QR Ph), or Bank transfer.
                 $m = mt_rand(1, 100);
-                $method = $m <= 55 ? 'cash' : ($m <= 85 ? 'online' : 'card');
+                $method = $m <= 58 ? 'cash' : ($m <= 90 ? 'ewallet' : 'bank_transfer');
+                $provider = match ($method) {
+                    'ewallet' => ($pr = mt_rand(1, 100)) <= 75 ? 'GCash' : ($pr <= 92 ? 'Maya' : 'QR Ph'),
+                    'bank_transfer' => collect(['BDO', 'BPI', 'UnionBank'])->random(),
+                    default => null,
+                };
+                $payerName = $method === 'cash' ? null : ($custName ?: $this->customerName()).' '.$this->lastName();
+                $refPrefix = $method === 'ewallet' ? 'GC' : 'BT';
+                $refNo = $method === 'cash' ? null : $refPrefix.'-'.strtoupper(substr(md5($orderNumber.'-'.$orderId), 0, 10));
+
                 $total = (float) $t['total_amount'];
                 $tendered = $method === 'cash' ? $this->tender($total) : null;
                 $paymentId = ++$ids['payment'];
                 $payments[] = [
                     'id' => $paymentId, 'order_id' => $orderId, 'received_by' => $cashier->id, 'cash_shift_id' => $shiftId,
                     'method' => $method,
-                    'provider' => $method === 'online' ? (mt_rand(1, 100) <= 80 ? 'GCash' : 'Maya') : ($method === 'card' ? (mt_rand(1, 2) === 1 ? 'Visa' : 'Mastercard') : null),
-                    'reference_number' => $method === 'cash' ? null : strtoupper(substr(md5($orderNumber), 0, 12)),
+                    'provider' => $provider,
+                    'payer_name' => $payerName,
+                    'reference_number' => $refNo,
                     'amount' => $total, 'amount_tendered' => $tendered, 'change_amount' => $tendered ? round($tendered - $total, 2) : 0,
                     'created_at' => $at, 'updated_at' => $at,
                 ];
@@ -214,9 +214,9 @@ class DemoHistorySeeder extends Seeder
                     $cashSales += $total;
                 }
 
-                $this->audit($at, $cashier, 'sales', 'payment_received', 'Received '.ucfirst($method).' payment of '.peso($total)." for {$orderNumber}", 'order', $orderId);
-                $this->audit($readyAt, $cashier, 'sales', 'order_ready', "Marked order {$orderNumber} as ready", 'order', $orderId);
-                $this->audit($completedAt, $cashier, 'sales', 'order_completed', "Completed order {$orderNumber} (served to customer)", 'order', $orderId);
+                $methodLbl = $method === 'cash' ? 'Cash' : ($method === 'ewallet' ? "E-wallet ({$provider})" : "Bank transfer ({$provider})");
+                $this->audit($at, $cashier, 'sales', 'payment_received', "Received {$methodLbl} payment of ".peso($total)." for {$orderNumber}", 'order', $orderId);
+                $this->audit($completedAt, $cashier, 'sales', 'order_completed', "Served order {$orderNumber} (Queue #".($q + 1).') to customer', 'order', $orderId);
 
                 if ($status === 'refunded') {
                     $refundAt = $completedAt->copy()->addMinutes(mt_rand(5, 25));
@@ -224,7 +224,8 @@ class DemoHistorySeeder extends Seeder
                     $refunds[] = [
                         'order_id' => $orderId, 'payment_id' => $paymentId, 'cash_shift_id' => $shiftId,
                         'processed_by' => $cashier->id, 'approved_by' => $manager->id, 'method' => $method,
-                        'amount' => $total, 'reason' => $reason, 'created_at' => $refundAt, 'updated_at' => $refundAt,
+                        'amount' => $total, 'reason' => $reason, 'restock_ingredients' => false,
+                        'created_at' => $refundAt, 'updated_at' => $refundAt,
                     ];
                     if ($method === 'cash') {
                         $cashRefunds += $total;
@@ -233,7 +234,6 @@ class DemoHistorySeeder extends Seeder
                 }
             }
 
-            // Cash drawer: realistic small over/short at end of day.
             $opening = 3000.00;
             $cashOut = $d % 6 === 0 ? 350.00 : 0.0;
             $expected = round($opening + $cashSales - $cashRefunds - $cashOut, 2);
@@ -245,13 +245,13 @@ class DemoHistorySeeder extends Seeder
                 'id' => $shiftId, 'opened_by' => $cashier->id, 'opened_at' => $opened, 'opening_cash' => $opening,
                 'closed_by' => $cashier->id, 'closed_at' => $closed, 'expected_cash' => $expected, 'counted_cash' => $counted,
                 'variance' => $variance, 'denominations' => json_encode($this->breakdown($counted)), 'status' => 'closed',
-                'notes' => $variance < 0 ? 'Short — recounted twice.' : null,
+                'notes' => $variance < 0 ? 'Short — recounted twice at shift handover.' : null,
                 'created_at' => $opened, 'updated_at' => $closed,
             ]);
             if ($cashOut > 0) {
                 DB::table('cash_movements')->insert([
                     'cash_shift_id' => $shiftId, 'user_id' => $cashier->id, 'type' => 'cash_out', 'amount' => $cashOut,
-                    'reason' => 'Bought ice and calamansi from market', 'created_at' => $day->copy()->setTime(10, 15), 'updated_at' => $day->copy()->setTime(10, 15),
+                    'reason' => 'Tube ice delivery for afternoon rush', 'created_at' => $day->copy()->setTime(10, 15), 'updated_at' => $day->copy()->setTime(10, 15),
                 ]);
             }
 
@@ -287,25 +287,30 @@ class DemoHistorySeeder extends Seeder
     private function seedInventory(Carbon $start, int $days, User $manager, $staff): void
     {
         $service = app(InventoryService::class);
-        $today = Carbon::today(); // seeding day (the loop below moves the test clock)
-        $clock = Carbon::getTestNow(); // restored at the end
+        $today = Carbon::today();
+        $clock = Carbon::getTestNow();
         $items = InventoryItem::all()->keyBy('sku');
         $suppliers = Supplier::all()->keyBy('id');
 
-        // [unit cost, target stock after delivery, days one opened unit lasts]
+        // [unit cost, target stock after delivery, days one opened unit lasts] across all 32 SKUs
         $profile = [
-            'BN-HOUSE' => [1150, 8, 2.0], 'BN-APO' => [780, 5, 4.0], 'DY-MILK' => [98, 30, 0.35],
-            'DY-OAT' => [210, 10, 1.6], 'DY-ALM' => [220, 8, 2.5], 'DY-CON' => [72, 10, 1.4],
-            'DY-CRM' => [330, 5, 3.5], 'SY-VAN' => [520, 5, 5.0], 'SY-CAR' => [610, 5, 5.0],
-            'SY-CHO' => [590, 5, 4.5], 'PW-MAT' => [890, 5, 5.0], 'PW-FRP' => [640, 5, 4.0],
-            'PK-CUP16' => [260, 12, 1.4], 'PK-CUP12' => [240, 10, 2.2], 'PK-STR' => [180, 5, 5.5],
-            'BK-CRO' => [1080, 4, 3.0],
+            'BN-HOUSE' => [1150, 8, 2.0], 'BN-CBR' => [420, 8, 1.5],
+            'DY-MILK' => [98, 28, 0.35], 'DY-OAT' => [210, 10, 1.4], 'DY-ALM' => [220, 8, 2.5],
+            'DY-CON' => [72, 10, 1.4], 'DY-CRM' => [330, 6, 2.8],
+            'SY-VAN' => [520, 5, 5.0], 'SY-CAR' => [610, 5, 4.5], 'SY-CHO' => [590, 5, 4.0],
+            'SY-HAZ' => [540, 4, 6.0], 'SY-CIN' => [520, 5, 4.5], 'SY-HON' => [480, 4, 6.0],
+            'SY-STR' => [460, 5, 3.5], 'SY-LYC' => [430, 5, 4.0], 'SY-APP' => [430, 5, 4.0],
+            'SY-PAS' => [470, 5, 4.0], 'SY-ORG' => [420, 5, 4.0], 'SY-BER' => [480, 4, 5.0],
+            'SY-LGF' => [450, 4, 5.0],
+            'BV-SOD' => [360, 6, 3.0],
+            'PW-MAT' => [890, 5, 4.5], 'PW-HOJ' => [820, 4, 6.0], 'PW-MIL' => [460, 5, 4.0],
+            'PW-CKC' => [340, 5, 4.5],
+            'PK-CUP8' => [210, 10, 2.2], 'PK-LID8' => [130, 10, 2.2],
+            'PK-CUP12' => [240, 14, 1.2], 'PK-CUP16' => [270, 10, 2.0], 'PK-LIDC' => [150, 16, 1.0],
+            'PK-BTL' => [360, 6, 5.0], 'PK-STR' => [180, 6, 4.5],
         ];
-        $shelfLife = ['BN' => 120, 'DY' => 14, 'SY' => 240, 'PW' => 180, 'BK' => 30];
-        // Per-item shelf life where the category default is unrealistic: only fresh milk lasts ~2 weeks;
-        // UHT cream, canned condensed milk and boxed plant milks keep for months. (Keeps slow movers like
-        // whipping cream from showing "Expired" in the demo.)
-        $shelfLifeBySku = ['DY-CRM' => 60, 'DY-CON' => 365, 'DY-OAT' => 180, 'DY-ALM' => 180];
+        $shelfLife = ['BN' => 120, 'DY' => 14, 'SY' => 240, 'PW' => 180, 'BV' => 180];
+        $shelfLifeBySku = ['BN-CBR' => 14, 'DY-CRM' => 60, 'DY-CON' => 365, 'DY-OAT' => 180, 'DY-ALM' => 180];
 
         $deliver = function (Carbon $date, bool $initial) use ($service, $items, $suppliers, $profile, $shelfLife, $shelfLifeBySku, $manager) {
             $bySupplier = [];
@@ -329,15 +334,12 @@ class DemoHistorySeeder extends Seeder
                 ];
             }
             foreach ($bySupplier as $supplierId => $lines) {
-                // Deliveries arrive before opening (6:00–6:40), so the ledger stays in time order:
-                // every balance follows from the line before it.
                 Carbon::setTestNow($date->copy()->setTime(6, mt_rand(0, 40)));
                 $service->stockIn($suppliers[$supplierId], $lines, $date, 'INV-'.mt_rand(10000, 99999), null, true,
                     collect(['cash', 'bank_transfer'])->random(), $manager);
             }
         };
 
-        // Opening balance.
         $deliver($start->copy(), true);
 
         $nextOpen = [];
@@ -345,37 +347,30 @@ class DemoHistorySeeder extends Seeder
             $nextOpen[$sku] = $start->copy()->setTime(7, 0)->addMinutes(mt_rand(0, 600));
         }
 
-        // Manager actions on specific days — run in time order together with that day's stock-outs.
         $special = [
-            // Delivered yesterday afternoon so they are still in storage today (earlier, first-expired-first-out
-            // would already have used them up).
             $today->copy()->subDay()->setTime(16, 45)->toDateTimeString() => function () use ($service, $items, $manager, $today) {
-                // Demo alerts: two short-dated batches that show under "Expiring ≤ 7 days" (none already expired).
                 $service->stockIn(Supplier::where('name', 'Mindanao Dairy Co-op')->first(), [
                     ['inventory_item_id' => $items['DY-CRM']->id, 'quantity' => 2, 'unit_cost' => 330, 'expiry_date' => $today->copy()->addDays(5)->toDateString(), 'batch_code' => 'CRM-PROMO'],
                     ['inventory_item_id' => $items['DY-MILK']->id, 'quantity' => 6, 'unit_cost' => 98, 'expiry_date' => $today->copy()->addDays(3)->toDateString(), 'batch_code' => 'MLK-SHORT'],
                 ], $today->copy()->subDay(), 'INV-55120', 'Promo batch — short dated', true, 'cash', $manager);
             },
-            // A couple of manager write-offs so the movement ledger shows every type.
             $today->copy()->subDays(3)->setTime(16, 20)->toDateTimeString() => fn () => $service->adjust($items['DY-MILK']->refresh(), 'waste', 1, 'Carton dropped and burst during unloading', null, $manager),
             $today->copy()->subDays(2)->setTime(18, 5)->toDateTimeString() => fn () => $service->adjust($items['PK-STR']->refresh(), 'adjustment_in', 1, 'Physical count found an extra box in storage', null, $manager),
-            // Slow movers finished last night and not reopened yet, so the demo shows items with nothing
-            // open at the bar (Stock out button) next to items that are in use (Mark depleted).
             $today->copy()->subDay()->setTime(21, 5)->toDateTimeString() => function () use ($service, $items, $staff) {
-                foreach (['DY-ALM', 'BN-APO', 'BK-CRO', 'SY-VAN', 'PK-STR'] as $sku) {
+                foreach (['DY-ALM', 'SY-HAZ', 'SY-HON', 'PW-HOJ', 'PK-STR'] as $sku) {
                     $open = ItemUsage::where('inventory_item_id', $items[$sku]->id)->where('status', 'in_use')->first();
                     if ($open) {
                         $service->markDepleted($open, null, $staff->first(), Carbon::now());
                     }
                 }
             },
-            // Make sure the dashboard has low-stock items to show: run two items down.
+            // Run two items down to qty 1 so Low Stock alerts are immediately visible on Dashboard & Inventory.
             $today->copy()->subDay()->setTime(17, 30)->toDateTimeString() => function () use ($service, $items, $manager) {
                 foreach (['SY-CAR', 'PW-MAT'] as $sku) {
                     $item = $items[$sku]->refresh();
                     $remove = max(0, $item->quantity_on_hand - 1);
                     if ($remove > 0) {
-                        $service->adjust($item, 'adjustment_out', $remove, 'Stock count correction (moved to sister branch)', null, $manager);
+                        $service->adjust($item, 'adjustment_out', $remove, 'Physical shelf count reconciliation during weekly audit', null, $manager);
                     }
                 }
             },
@@ -384,12 +379,10 @@ class DemoHistorySeeder extends Seeder
         for ($d = 0; $d < $days; $d++) {
             $day = $start->copy()->addDays($d);
 
-            // Twice-weekly deliveries (Mon & Thu) for anything at or near its reorder level.
             if ($d > 0 && in_array($day->dayOfWeek, [Carbon::MONDAY, Carbon::THURSDAY])) {
                 $deliver($day, false);
             }
 
-            // Plan the day's openings, then run them with any manager action strictly in time order.
             $events = [];
             $dayEnd = $day->copy()->setTime(21, 0);
             foreach ($profile as $sku => [$cost, $target, $lasts]) {
@@ -413,7 +406,6 @@ class DemoHistorySeeder extends Seeder
                         }
                     }];
 
-                    // Next unit opens when this one runs out (± randomness, staff are human).
                     $hours = max(2, $lasts * 14 * (0.75 + mt_rand(0, 50) / 100));
                     $nextOpen[$sku] = $at->copy()->addMinutes((int) ($hours * 60));
                     if ($nextOpen[$sku]->hour >= 21) {
@@ -434,6 +426,15 @@ class DemoHistorySeeder extends Seeder
             usort($events, fn ($a, $b) => $a[0] <=> $b[0]);
             foreach ($events as [, $run]) {
                 $run();
+            }
+        }
+
+        // Give currently open bar containers realistic partial remaining amounts from yesterday's shift handover.
+        foreach (ItemUsage::where('status', 'in_use')->with('item')->get() as $open) {
+            if ($open->initial_amount && (float) $open->initial_amount > 0) {
+                $pct = mt_rand(45, 85) / 100;
+                $rem = round((float) $open->initial_amount * $pct, 0);
+                $open->forceFill(['remaining_amount' => max(1, $rem)])->save();
             }
         }
 
@@ -465,26 +466,25 @@ class DemoHistorySeeder extends Seeder
             $month = $day->format('F Y');
 
             if ($day->day === 1) {
-                $add('Rent', "Store lease — {$month}", 35000, $day);
-                $add('Marketing', "Facebook & Instagram ads — {$month}", mt_rand(2500, 4500), $day, 'card');
+                $add('Rent', "Bangkal store lease — {$month}", 35000, $day, 'bank_transfer');
+                $add('Marketing', "Facebook & Instagram local café promos — {$month}", mt_rand(2500, 4500), $day, 'ewallet');
             }
             if ($day->day === 5) {
-                $add('Utilities', "Davao Light electricity — {$month}", mt_rand(8200, 11800), $day);
-                $add('Utilities', "Davao City Water District — {$month}", mt_rand(900, 1500), $day);
-                $add('Utilities', "Fiber internet — {$month}", 1899, $day, 'online');
+                $add('Utilities', "Davao Light electricity — {$month}", mt_rand(8200, 11800), $day, 'bank_transfer');
+                $add('Utilities', "Davao City Water District — {$month}", mt_rand(900, 1500), $day, 'ewallet');
+                $add('Utilities', "Fiber internet — {$month}", 1899, $day, 'ewallet');
             }
             if (in_array($day->day, [15, $day->copy()->endOfMonth()->day])) {
-                $add('Salaries & Wages', 'Staff payroll (3 baristas, semi-monthly)', 27600, $day);
+                $add('Salaries & Wages', 'Barista & counter staff payroll (semi-monthly)', 27600, $day, 'bank_transfer');
             }
             if ($day->dayOfWeek === Carbon::SATURDAY) {
-                $add('Supplies', 'Cleaning supplies, tissue and sanitizer', mt_rand(450, 1100), $day, 'cash');
+                $add('Supplies', 'Bar cleaning supplies, sanitizer and thermal paper rolls', mt_rand(450, 1100), $day, 'cash');
             }
             if ($day->day === 20 && $d % 2 === 0) {
-                $add('Maintenance & Repairs', 'Espresso machine preventive maintenance', 3500, $day);
+                $add('Maintenance & Repairs', 'Espresso machine grouphead & grinder calibration', 3500, $day, 'cash');
             }
-            // Before the inventory simulation window: purchases recorded manually (pre-system).
             if ($d < $days - $invDays && in_array($day->dayOfWeek, [Carbon::MONDAY, Carbon::THURSDAY])) {
-                $add(ExpenseCategory::INVENTORY_PURCHASES, 'Ingredient & packaging purchases (manual record)', mt_rand(9000, 15000), $day, 'cash');
+                $add(ExpenseCategory::INVENTORY_PURCHASES, 'Raw ingredient & packaging purchases (pre-cutover record)', mt_rand(9000, 15000), $day, 'cash');
             }
         }
         foreach (array_chunk($rows, 300) as $chunk) {
@@ -492,10 +492,10 @@ class DemoHistorySeeder extends Seeder
         }
 
         $incomes = [
-            ['Catering — UM Seminar coffee bar', 18500, 40],
-            ['Event booth — Kadayawan pop-up', 24300, 58],
-            ['Corporate order — 120 cups (Bajada office)', 15600, 21],
-            ['Sale of used coffee grounds (garden supplier)', 600, 9],
+            ['Bulk drink package — UM Seminar coffee bar', 18500, 40],
+            ['Event pop-up booth — Davao coffee fair', 24300, 58],
+            ['Pre-booked office drink catering — 110 cups', 15600, 21],
+            ['Sale of spent espresso grounds (garden compost)', 600, 9],
         ];
         foreach ($incomes as [$source, $amount, $ago]) {
             if ($ago >= $days) {
@@ -519,7 +519,7 @@ class DemoHistorySeeder extends Seeder
             'user_id' => $user->id, 'user_name' => $user->name, 'module' => $module, 'event' => $event,
             'auditable_type' => $type, 'auditable_id' => $id, 'description' => $description,
             'old_values' => null, 'new_values' => null, 'ip_address' => '192.168.1.'.(20 + $user->id),
-            'user_agent' => 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/141.0', 'created_at' => $at,
+            'user_agent' => 'Mozilla/5.0 (Linux; Android 14; Redmi Pad SE) Chrome/141.0', 'created_at' => $at,
         ];
     }
 
@@ -531,7 +531,6 @@ class DemoHistorySeeder extends Seeder
         $this->auditRows = [];
     }
 
-    /** Explicit IDs were used for bulk inserts — move each sequence past the highest id. */
     private function resetSequences(): void
     {
         if (DB::getDriverName() !== 'pgsql') {
@@ -544,7 +543,6 @@ class DemoHistorySeeder extends Seeder
 
     private function weightedHour(): int
     {
-        // Morning rush 7–10, lunch 12–13, afternoon merienda 15–17, evening tail.
         return $this->pick([7 => 9, 8 => 12, 9 => 10, 10 => 7, 11 => 6, 12 => 7, 13 => 7, 14 => 6, 15 => 9, 16 => 9, 17 => 7, 18 => 5, 19 => 4, 20 => 2]);
     }
 
@@ -570,11 +568,12 @@ class DemoHistorySeeder extends Seeder
     private function breakdown(float $amount): array
     {
         $out = [];
-        $left = (int) round($amount);
-        foreach ([1000, 500, 200, 100, 50, 20, 10, 5, 1] as $d) {
-            if ($n = intdiv($left, $d)) {
-                $out[(string) $d] = $n;
-                $left -= $n * $d;
+        $cents = (int) round($amount * 100);
+        foreach (\App\Services\CashShiftService::DENOMINATIONS as $key => $val) {
+            $unitCents = (int) round($val * 100);
+            if ($unitCents > 0 && ($n = intdiv($cents, $unitCents))) {
+                $out[(string) $key] = $n;
+                $cents -= $n * $unitCents;
             }
         }
 
@@ -584,5 +583,10 @@ class DemoHistorySeeder extends Seeder
     private function customerName(): string
     {
         return collect(['Joy', 'Mark', 'Angel', 'Paolo', 'Kim', 'Rica', 'Jun', 'Trish', 'Nico', 'Aira', 'Bryan', 'Liza', 'Ken', 'Mae', 'Gab', 'Lea'])->random();
+    }
+
+    private function lastName(): string
+    {
+        return collect(['Reyes', 'Santos', 'Dela Cruz', 'Garcia', 'Lim', 'Tan', 'Navarro', 'Flores', 'Bautista', 'Aquino'])->random();
     }
 }

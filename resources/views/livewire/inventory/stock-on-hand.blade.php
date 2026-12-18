@@ -1,6 +1,6 @@
 @php $isManager = auth()->user()->isManager(); @endphp
 <div class="space-y-6">
-    <x-page-header description="Units in storage and what's currently open at the bar. Stock out takes units out of storage (usually one; the open one is marked used up). During a rush you can skip it — the end-of-shift stock check at the cash drawer records what you missed.">
+    <x-page-header description="Sealed packs in storage and live remaining levels of packs open at the bar. Paid POS drinks automatically deduct raw ingredients from each open pack, and staff can update remaining levels or stock out new packs anytime.">
         <x-slot:actions>
             @if ($isManager)
                 <button type="button" class="btn-secondary" wire:click="$set('showCategories', true)"><x-icon name="layers" class="size-4" /> Item categories</button>
@@ -78,10 +78,22 @@
                             </td>
                             <td>
                                 @if ($usage)
+                                    @php $pct = $usage->remainingPercent(); @endphp
                                     <div class="flex items-center gap-2">
                                         <span class="relative flex size-2"><span class="absolute inline-flex size-full animate-ping rounded-full bg-info-600 opacity-40"></span><span class="relative size-2 rounded-full bg-info-600"></span></span>
-                                        <span class="text-sm">Open {{ $usage->durationLabel() }}</span>
+                                        <span class="text-sm font-medium">Open {{ $usage->durationLabel() }}</span>
+                                        @if ($pct !== null)
+                                            <span class="text-xs font-semibold tabular {{ $pct <= 20 ? 'text-danger-700' : ($pct <= 45 ? 'text-warn-700' : 'text-leaf-700') }}">{{ $pct }}% left</span>
+                                        @endif
                                     </div>
+                                    @if ($pct !== null)
+                                        <div class="mt-1.5 w-44">
+                                            <div class="h-1.5 w-full overflow-hidden rounded-full bg-sage-200">
+                                                <div class="h-full rounded-full transition-all {{ $pct <= 20 ? 'bg-danger-600' : ($pct <= 45 ? 'bg-warn-500' : 'bg-leaf-600') }}" style="width: {{ $pct }}%"></div>
+                                            </div>
+                                            <p class="mt-0.5 text-[11px] tabular text-sage-600">{{ $usage->remainingLabel() }}</p>
+                                        </div>
+                                    @endif
                                     <p class="text-xs text-sage-500">by {{ $usage->opener->name }}, {{ $usage->opened_at->format('M j g:i A') }}</p>
                                 @else
                                     <span class="text-sm text-sage-500">Nothing open</span>
@@ -100,6 +112,11 @@
                             <td>
                                 <div class="flex items-center justify-end gap-1.5">
                                     @if ($usage)
+                                        @if ($item->hasPackMeasure() || $usage->hasRemainingTrack())
+                                            <button type="button" class="btn-secondary btn-sm" wire:click="startUpdateRemaining({{ $usage->id }})" title="Record how much is left in the opened pack">
+                                                <x-icon name="sliders" class="size-4" /> Update level
+                                            </button>
+                                        @endif
                                         <button type="button" class="btn-secondary btn-sm"
                                                 @click="$confirm({ title: @js('Mark '.$item->name.' as used up?'), message: @js('The open '.$item->unit.' will be recorded as fully consumed.'), confirmText: 'Mark depleted' }, () => $wire.markDepleted({{ $usage->id }}))">
                                             <x-icon name="check-circle" class="size-4" /> Mark depleted
@@ -183,6 +200,22 @@
                         </div>
                     </div>
 
+                    @if ($history->currentUsage && $history->currentUsage->hasRemainingTrack())
+                        @php $hpct = $history->currentUsage->remainingPercent(); @endphp
+                        <div class="rounded-xl border border-leaf-200 bg-leaf-50/60 p-4">
+                            <div class="flex items-center justify-between gap-2">
+                                <div>
+                                    <p class="text-xs font-semibold uppercase tracking-wide text-leaf-800">Open container remaining</p>
+                                    <p class="mt-0.5 font-display text-lg font-semibold tabular text-ink">{{ $history->currentUsage->remainingLabel() }} <span class="text-sm font-medium text-sage-600">({{ $hpct }}% left)</span></p>
+                                </div>
+                                <button type="button" class="btn-secondary btn-sm" wire:click="startUpdateRemaining({{ $history->currentUsage->id }})">Update level</button>
+                            </div>
+                            <div class="mt-2 h-2 w-full overflow-hidden rounded-full bg-sage-200">
+                                <div class="h-full rounded-full {{ $hpct <= 20 ? 'bg-danger-600' : ($hpct <= 45 ? 'bg-warn-500' : 'bg-leaf-600') }}" style="width: {{ $hpct }}%"></div>
+                            </div>
+                        </div>
+                    @endif
+
                     <div>
                         <h3 class="mb-2 text-sm font-semibold text-sage-600">Batches in storage (used first-expired, first-out)</h3>
                         <ul class="divide-y divide-sage-100 rounded-xl border border-sage-200">
@@ -264,15 +297,45 @@
         </x-slot:footer>
     </x-modal>
 
+    {{-- Update remaining level in opened container (KT-06 / DEF-02) --}}
+    <x-modal wire:model="showRemaining" :title="$updatingRemaining ? 'Remaining in open '.$updatingRemaining->item->name : 'Update remaining level'"
+             :description="$updatingRemaining ? 'Pack capacity: '.($updatingRemaining->item->packLabel() ?? $updatingRemaining->item->unit).' · opened '.$updatingRemaining->opened_at->format('M j, g:i A') : null" size="sm" icon="sliders">
+        @if ($updatingRemaining)
+            @php $remUnit = $updatingRemaining->amount_unit ?: ($updatingRemaining->item->base_unit ?? ''); $remMax = (float) ($updatingRemaining->initial_amount ?? $updatingRemaining->item->pack_size ?? 0); @endphp
+            <form id="remaining-form" wire:submit="saveRemaining" class="space-y-4">
+                <div>
+                    <span class="field-label">Quick estimate</span>
+                    <div class="grid grid-cols-5 gap-1.5">
+                        @foreach ([100 => 'Full', 75 => '75%', 50 => '50%', 25 => '25%', 0 => 'Empty'] as $pctVal => $pctLabel)
+                            <button type="button" wire:click="setRemainingPercent({{ $pctVal }})"
+                                    class="rounded-lg border border-sage-200 bg-white px-2 py-1.5 text-xs font-semibold text-sage-700 hover:border-leaf-500 hover:bg-leaf-50 hover:text-leaf-800">
+                                {{ $pctLabel }}
+                            </button>
+                        @endforeach
+                    </div>
+                </div>
+                <x-input label="Exact remaining amount" name="remainingAmount" type="number" min="0" max="{{ $remMax }}" step="0.01"
+                         wire:model="remainingAmount" :suffix="$remUnit" required help="Enter 0 to mark the opened container as depleted." />
+                <x-input label="Handover note" name="remainingNotes" wire:model="remainingNotes" optional placeholder="e.g. half carton left after afternoon rush" />
+            </form>
+        @endif
+        <x-slot:footer>
+            <button type="button" class="btn-secondary" @click="show = false">Cancel</button>
+            <x-submit form="remaining-form" target="saveRemaining">Save level</x-submit>
+        </x-slot:footer>
+    </x-modal>
+
     @if ($isManager)
         {{-- Item form --}}
-        <x-modal wire:model="showForm" :title="$editingId ? 'Edit item' : 'Add inventory item'" description="Items are counted in whole units, e.g. bags, cartons or bottles." size="lg" icon="package">
+        <x-modal wire:model="showForm" :title="$editingId ? 'Edit item' : 'Add inventory item'" description="Items are stocked in sealed packs and deducted in raw units (ml, g, pcs) per paid drink." size="lg" icon="package">
             <form id="item-form" wire:submit="save" class="grid gap-4 sm:grid-cols-2">
                 <x-input label="Item name" name="form.name" wire:model.blur="form.name" required class="sm:col-span-2" placeholder="e.g. Fresh Milk" />
                 <x-select label="Category" name="form.item_category_id" wire:model="form.item_category_id" :options="$categories->pluck('name', 'id')" placeholder="Choose a category" required />
-                <x-input label="Unit" name="form.unit" wire:model.blur="form.unit" required placeholder="e.g. carton (1 L)" help="What one unit you open looks like." />
+                <x-input label="Sealed pack label" name="form.unit" wire:model.blur="form.unit" required placeholder="e.g. carton (1 L)" help="What one sealed unit in storage looks like." />
+                <x-input label="Pack capacity" name="form.pack_size" type="number" step="0.01" min="0.01" wire:model.blur="form.pack_size" required placeholder="e.g. 1000" help="Raw amount inside 1 sealed pack (for BOM recipe deduction)." />
+                <x-select label="Measure unit" name="form.base_unit" wire:model="form.base_unit" :options="\App\Models\InventoryItem::BASE_UNITS" required help="Unit used in drink recipes (ml, g, or pcs)." />
                 <x-input label="SKU" name="form.sku" wire:model.blur="form.sku" optional placeholder="e.g. DY-MILK" />
-                <x-input label="Reorder level" name="form.reorder_level" type="number" min="0" wire:model.blur="form.reorder_level" required help="Alert when units in storage reach this number." />
+                <x-input label="Reorder level" name="form.reorder_level" type="number" min="0" wire:model.blur="form.reorder_level" required help="Alert when sealed packs in storage reach this number." />
                 <x-select label="Usual supplier" name="form.default_supplier_id" wire:model="form.default_supplier_id" :options="$suppliers" placeholder="None" optional class="sm:col-span-2" />
                 <x-textarea label="Notes" name="form.notes" rows="2" wire:model.blur="form.notes" optional class="sm:col-span-2" />
                 <div class="space-y-2 sm:col-span-2">

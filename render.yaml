@@ -4,7 +4,7 @@ services:
   - type: web
     name: kaffetrack
     runtime: docker
-    plan: free
+    plan: starter
     region: singapore          # closest Render region to the Philippines and to Supabase ap-south-1
     dockerfilePath: ./Dockerfile
     healthCheckPath: /up
@@ -24,7 +24,7 @@ services:
       - key: LOG_CHANNEL
         value: stderr            # logs appear in Render → Logs
       - key: SESSION_DRIVER
-        value: cookie            # survives restarts; the free disk is wiped on every restart
+        value: cookie            # survives container restarts and redeploys
       - key: SESSION_SECURE_COOKIE
         value: "true"            # Render is HTTPS-only; never send the session cookie over plain HTTP
       - key: CACHE_STORE

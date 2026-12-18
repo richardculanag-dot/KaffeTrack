@@ -34,9 +34,10 @@
 <table>
     <tbody>
         <tr><td>Net sales</td><td class="r">{{ peso($stock_used['sales']) }}</td></tr>
-        <tr><td style="padding-left:16px">Cost of stock opened for use <span class="muted small">(stock-outs)</span></td><td class="r">{{ peso($stock_used['opened_cost']) }}</td></tr>
+        <tr><td style="padding-left:16px">Theoretical BOM recipe cost of drinks sold <span class="muted small">(g / ml / pcs deducted)</span></td><td class="r">{{ peso($stock_used['bom_cogs'] ?? 0) }}</td></tr>
+        <tr><td style="padding-left:16px">Cost of sealed packs opened for bar use <span class="muted small">(stock-outs)</span></td><td class="r">{{ peso($stock_used['opened_cost']) }}</td></tr>
         <tr><td style="padding-left:16px">Cost of stock thrown away or expired</td><td class="r">{{ peso($stock_used['lost_cost']) }}</td></tr>
-        <tr class="total"><td>Stock used as % of net sales</td><td class="r">{{ $stock_used['ratio'] !== null ? $stock_used['ratio'].'%' : '—' }}</td></tr>
+        <tr class="total"><td>Stock opened &amp; written off as % of net sales</td><td class="r">{{ $stock_used['ratio'] !== null ? $stock_used['ratio'].'%' : '—' }}</td></tr>
     </tbody>
 </table>
 <table>
@@ -49,7 +50,7 @@
         @endforelse
     </tbody>
 </table>
-<p class="muted small">Each unit is costed at the price paid for the delivery batch it came from. {{ $stock_used['end_of_shift_units'] }} of the units opened were recorded at end-of-shift stock checks. This is the cost of stock that left storage, not the exact cost of the drinks sold (some opened units are still in use), so watch the percentage over time rather than reading it as a profit margin.</p>
+<p class="muted small">Each pack is costed at the price paid for the FEFO delivery batch it came from. Theoretical BOM recipe cost reflects exact raw-ingredient quantities (g, ml, pcs) deducted by paid orders, while opened pack cost reflects whole containers moved from storage to the bar ({{ $stock_used['end_of_shift_units'] }} recorded at end-of-shift stock checks).</p>
 
 <h2>Other income</h2>
 <table>

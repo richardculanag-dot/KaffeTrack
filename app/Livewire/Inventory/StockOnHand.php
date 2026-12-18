@@ -67,6 +67,13 @@ class StockOnHand extends Component
     public string $stockOutLast = 'open'; // open | empty — the last unit taken out
     public string $renameValue = '';
 
+    // Update remaining level on open container (KT-06 / DEF-02)
+    public bool $showRemaining = false;
+    #[Locked]
+    public ?int $remainingUsageId = null;
+    public $remainingAmount = '';
+    public string $remainingNotes = '';
+
     public function updating($name): void
     {
         if (in_array($name, ['search', 'category', 'filter'])) {
@@ -129,11 +136,68 @@ class StockOnHand extends Component
         }
     }
 
+    public function startUpdateRemaining(int $usageId): void
+    {
+        $this->resetValidation();
+        $usage = ItemUsage::with('item')->findOrFail($usageId);
+        $this->remainingUsageId = $usage->id;
+        $initial = (float) ($usage->initial_amount ?? $usage->item->pack_size ?? 0);
+        $current = $usage->remaining_amount !== null ? (float) $usage->remaining_amount : $initial;
+        $this->remainingAmount = fmod($current, 1.0) == 0.0 ? (string) (int) $current : (string) $current;
+        $this->remainingNotes = '';
+        $this->showRemaining = true;
+    }
+
+    public function setRemainingPercent(int $percent): void
+    {
+        if (! $this->remainingUsageId) {
+            return;
+        }
+        $usage = ItemUsage::with('item')->find($this->remainingUsageId);
+        if (! $usage) {
+            return;
+        }
+        $initial = (float) ($usage->initial_amount ?? $usage->item->pack_size ?? 0);
+        if ($initial <= 0) {
+            return;
+        }
+        $val = round(($initial * max(0, min(100, $percent))) / 100, 2);
+        $this->remainingAmount = fmod($val, 1.0) == 0.0 ? (string) (int) $val : (string) $val;
+    }
+
+    public function saveRemaining(InventoryService $service): void
+    {
+        $usage = ItemUsage::with('item')->findOrFail($this->remainingUsageId);
+        $max = (float) ($usage->initial_amount ?? $usage->item->pack_size ?? 0);
+        $unit = $usage->amount_unit ?: ($usage->item->base_unit ?? '');
+
+        $this->validate([
+            'remainingAmount' => ['required', 'numeric', 'min:0', 'max:'.max(0, $max)],
+            'remainingNotes' => ['nullable', 'string', 'max:200'],
+        ], [
+            'remainingAmount.max' => "Cannot exceed full pack size ({$max} {$unit}).",
+        ], ['remainingAmount' => 'remaining amount', 'remainingNotes' => 'note']);
+
+        $amount = (float) $this->remainingAmount;
+        $updated = $this->attempt(fn () => $service->updateOpenRemaining($usage, $amount, trim($this->remainingNotes) ?: null));
+        if ($updated) {
+            $this->showRemaining = false;
+            $this->toast($amount <= 0
+                ? "{$usage->item->name} marked as empty and depleted."
+                : "Updated open {$usage->item->name} level to {$updated->remainingLabel()} ({$updated->remainingPercent()}%).");
+            $this->dispatch('stock-changed');
+        }
+    }
+
     /* ── Item CRUD (manager) ─────────────────────────────── */
 
     private function blankForm(): array
     {
-        return ['name' => '', 'sku' => '', 'item_category_id' => '', 'default_supplier_id' => '', 'unit' => '', 'reorder_level' => 2, 'track_expiry' => true, 'notes' => '', 'is_active' => true];
+        return [
+            'name' => '', 'sku' => '', 'item_category_id' => '', 'default_supplier_id' => '',
+            'unit' => '', 'pack_size' => '', 'base_unit' => 'ml', 'reorder_level' => 2,
+            'track_expiry' => true, 'notes' => '', 'is_active' => true,
+        ];
     }
 
     public function create(): void
@@ -151,8 +215,10 @@ class StockOnHand extends Component
         $this->resetValidation();
         $item = InventoryItem::findOrFail($id);
         $this->editingId = $id;
-        $this->form = $item->only(['name', 'sku', 'item_category_id', 'default_supplier_id', 'unit', 'reorder_level', 'track_expiry', 'notes', 'is_active']);
+        $this->form = $item->only(['name', 'sku', 'item_category_id', 'default_supplier_id', 'unit', 'pack_size', 'base_unit', 'reorder_level', 'track_expiry', 'notes', 'is_active']);
         $this->form['sku'] ??= '';
+        $this->form['pack_size'] = $item->pack_size !== null ? (fmod((float) $item->pack_size, 1.0) == 0.0 ? (string) (int) $item->pack_size : (string) $item->pack_size) : '';
+        $this->form['base_unit'] ??= '';
         $this->form['notes'] ??= '';
         $this->form['default_supplier_id'] ??= '';
         $this->showForm = true;
@@ -167,17 +233,22 @@ class StockOnHand extends Component
             'form.item_category_id' => ['required', Rule::exists('item_categories', 'id')->whereNull('deleted_at')],
             'form.default_supplier_id' => ['nullable', Rule::exists('suppliers', 'id')->whereNull('deleted_at')],
             'form.unit' => ['required', 'string', 'max:40', new DisplayName('“carton (1 L)”')],
+            'form.pack_size' => ['required', 'numeric', 'min:0.01', 'max:100000'],
+            'form.base_unit' => ['required', Rule::in(array_keys(InventoryItem::BASE_UNITS))],
             'form.reorder_level' => ['required', 'integer', 'min:0', 'max:10000'],
             'form.track_expiry' => ['boolean'],
             'form.notes' => ['nullable', 'string', 'max:1000'],
             'form.is_active' => ['boolean'],
         ], [], [
             'form.name' => 'item name', 'form.sku' => 'SKU', 'form.item_category_id' => 'category',
-            'form.default_supplier_id' => 'supplier', 'form.unit' => 'unit', 'form.reorder_level' => 'reorder level',
+            'form.default_supplier_id' => 'supplier', 'form.unit' => 'unit', 'form.pack_size' => 'pack size',
+            'form.base_unit' => 'measure unit', 'form.reorder_level' => 'reorder level',
         ])['form'];
 
         $data['sku'] = filled($data['sku'] ?? null) ? strtoupper(trim($data['sku'])) : null;
         $data['default_supplier_id'] = $data['default_supplier_id'] ?: null;
+        $data['pack_size'] = filled($data['pack_size'] ?? null) ? round((float) $data['pack_size'], 2) : null;
+        $data['base_unit'] = $data['pack_size'] ? ($data['base_unit'] ?: null) : null;
         $data['notes'] = $data['notes'] ?: null;
 
         if ($this->editingId) {
@@ -290,18 +361,28 @@ class StockOnHand extends Component
             ->with(['category', 'currentUsage.opener', 'availableBatches'])
             ->when($this->search, fn ($q) => $q->where(fn ($w) => $w->whereRaw('lower(name) like ?', ['%'.mb_strtolower($this->search).'%'])->orWhereRaw('lower(sku) like ?', ['%'.mb_strtolower($this->search).'%'])))
             ->when($this->category, fn ($q) => $q->where('item_category_id', $this->category))
-            ->when($this->filter === 'low', fn ($q) => $q->lowStock()->where('quantity_on_hand', '>', 0))
-            ->when($this->filter === 'out', fn ($q) => $q->where('quantity_on_hand', '<=', 0))
+            ->when($this->filter === 'low', fn ($q) => $q->lowStock()->where(fn ($w) => $w->where('quantity_on_hand', '>', 0)->orWhereHas('currentUsage', fn ($u) => $u->whereNull('remaining_amount')->orWhere('remaining_amount', '>', 0))))
+            ->when($this->filter === 'out', fn ($q) => $q->where('quantity_on_hand', '<=', 0)->whereDoesntHave('currentUsage', fn ($u) => $u->whereNull('remaining_amount')->orWhere('remaining_amount', '>', 0)))
             ->when($this->filter === 'in_use', fn ($q) => $q->whereHas('currentUsage'))
             ->when($this->filter === 'expiring', fn ($q) => $q->whereHas('batches', fn ($b) => $b->where('quantity_remaining', '>', 0)->whereNotNull('expiry_date')->where('expiry_date', '<=', today()->addDays(7))))
             ->orderByRaw('CASE WHEN quantity_on_hand <= reorder_level THEN 0 ELSE 1 END')
             ->orderBy('name')
             ->paginate(15);
 
+        $trulyOutCount = InventoryItem::active()
+            ->where('quantity_on_hand', '<=', 0)
+            ->whereDoesntHave('currentUsage', fn ($u) => $u->whereNull('remaining_amount')->orWhere('remaining_amount', '>', 0))
+            ->count();
+
+        $lowOrLastPackCount = InventoryItem::active()
+            ->lowStock()
+            ->where(fn ($w) => $w->where('quantity_on_hand', '>', 0)->orWhereHas('currentUsage', fn ($u) => $u->whereNull('remaining_amount')->orWhere('remaining_amount', '>', 0)))
+            ->count();
+
         $stats = [
             'total' => InventoryItem::active()->count(),
-            'low' => InventoryItem::active()->lowStock()->where('quantity_on_hand', '>', 0)->count(),
-            'out' => InventoryItem::active()->where('quantity_on_hand', '<=', 0)->count(),
+            'low' => $lowOrLastPackCount,
+            'out' => $trulyOutCount,
             'in_use' => ItemUsage::where('status', 'in_use')->count(),
             'expiring' => StockBatch::where('quantity_remaining', '>', 0)->whereNotNull('expiry_date')->where('expiry_date', '<=', today()->addDays(7))->distinct('inventory_item_id')->count('inventory_item_id'),
             'value' => (float) StockBatch::where('quantity_remaining', '>', 0)->selectRaw('COALESCE(SUM(quantity_remaining * unit_cost),0) as v')->value('v'),
@@ -323,6 +404,7 @@ class StockOnHand extends Component
             'suppliers' => Supplier::active()->orderBy('name')->pluck('name', 'id'),
             'history' => $history,
             'stockingOut' => $this->stockOutId ? InventoryItem::with('currentUsage.opener')->find($this->stockOutId) : null,
+            'updatingRemaining' => $this->remainingUsageId ? ItemUsage::with('item')->find($this->remainingUsageId) : null,
             'adjusting' => $this->adjustingId ? InventoryItem::with(['availableBatches'])->find($this->adjustingId) : null,
         ]);
     }

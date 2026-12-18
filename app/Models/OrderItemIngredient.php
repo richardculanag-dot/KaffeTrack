@@ -14,7 +14,15 @@ class OrderItemIngredient extends Model
 {
     public const UPDATED_AT = null;
 
-    protected $fillable = ['order_item_id', 'inventory_item_id', 'created_at'];
+    protected $fillable = ['order_item_id', 'inventory_item_id', 'quantity_used', 'unit', 'deducted_at', 'created_at'];
+
+    protected function casts(): array
+    {
+        return [
+            'quantity_used' => 'decimal:2',
+            'deducted_at' => 'datetime',
+        ];
+    }
 
     public function orderItem(): BelongsTo
     {

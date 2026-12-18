@@ -6,25 +6,27 @@
         <td><div class="label">Waste & expired (cost)</div><div class="value neg">{{ peso($loss_cost) }}</div></td>
     </tr>
 </table>
-<div class="note">KaffeTrack uses an open-container model: a <b>stock out</b> moves sealed units from storage to the bar (one unit per item stays open until it is used up), either when it happens or at the end-of-shift stock check. Quantities are whole units.</div>
+<div class="note">KaffeTrack tracks both <b>sealed packs in storage</b> (FEFO batch ledger) and <b>live open containers at the bar</b> in raw units (ml, g, pcs). Paid POS orders automatically deduct exact Bill of Materials (BOM) recipe quantities from open bar containers and auto-open FEFO packs when needed.</div>
 
 <h2>Stock on hand (as of {{ now()->format('M j, Y g:i A') }}) and movement in the period</h2>
 <table>
-    <thead><tr><th>Item</th><th>Unit</th><th class="r">On hand</th><th class="r">Reorder</th><th class="r">In</th><th class="r">Out</th><th class="r">Adj.</th><th class="r">Lost</th><th>Next expiry</th><th class="r">Value</th></tr></thead>
+    <thead><tr><th>Item</th><th>Pack</th><th class="r">Sealed</th><th class="r">Open at bar</th><th class="r">Reorder</th><th class="r">In</th><th class="r">Out</th><th class="r">Adj.</th><th class="r">Lost</th><th>Next expiry</th><th class="r">Value</th></tr></thead>
     <tbody>
         @php $currentCat = null; @endphp
         @foreach ($rows as $r)
             @if ($currentCat !== $r['item']->category->name)
                 @php $currentCat = $r['item']->category->name; @endphp
-                <tr class="sub"><td colspan="10">{{ $currentCat }}</td></tr>
+                <tr class="sub"><td colspan="11">{{ $currentCat }}</td></tr>
             @endif
+            @php $st = $r['item']->stockStatus(); $u = $r['item']->currentUsage; @endphp
             <tr>
                 <td>{{ $r['item']->name }}@if ($r['item']->trashed()) <span class="muted small">(archived)</span>@endif</td>
                 <td class="muted">{{ $r['item']->unit }}</td>
                 <td class="r">
                     {{ $r['item']->quantity_on_hand }}
-                    @if ($r['item']->quantity_on_hand <= 0)<span class="pill pill-red">OUT</span>@elseif ($r['item']->isLowStock())<span class="pill pill-amber">LOW</span>@endif
+                    @if ($st === 'out')<span class="pill pill-red">OUT</span>@elseif ($st === 'last_pack')<span class="pill pill-amber">LAST</span>@elseif ($st === 'low')<span class="pill pill-amber">LOW</span>@endif
                 </td>
+                <td class="r muted">{{ $u && $u->hasRemainingTrack() ? $u->remainingLabel() : ($u ? 'Open' : '—') }}</td>
                 <td class="r muted">{{ $r['item']->reorder_level }}</td>
                 <td class="r pos">{{ $r['in'] ?: '' }}</td>
                 <td class="r">{{ $r['out'] ?: '' }}</td>
@@ -34,7 +36,7 @@
                 <td class="r">{{ peso($r['value']) }}</td>
             </tr>
         @endforeach
-        <tr class="total"><td colspan="9">Total stock value</td><td class="r">{{ peso($stock_value) }}</td></tr>
+        <tr class="total"><td colspan="10">Total sealed stock value</td><td class="r">{{ peso($stock_value) }}</td></tr>
     </tbody>
 </table>
 

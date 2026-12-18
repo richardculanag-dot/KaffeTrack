@@ -108,7 +108,7 @@ class Options extends Component
         $this->resetValidation();
         $this->addonId = null;
         $this->addon = ['name' => '', 'price' => '', 'is_active' => true];
-        $this->rule = ['action' => '', 'role' => '', 'inventory_item_id' => ''];
+        $this->rule = ['action' => '', 'role' => '', 'inventory_item_id' => '', 'quantity_used' => ''];
         $this->showAddon = true;
     }
 
@@ -120,8 +120,13 @@ class Options extends Component
         $this->addon = ['name' => $a->name, 'price' => (float) $a->price, 'is_active' => $a->is_active];
         $r = $a->ingredientRules->first();
         $this->rule = $r
-            ? ['action' => $r->action, 'role' => $r->role, 'inventory_item_id' => (string) $r->inventory_item_id]
-            : ['action' => '', 'role' => '', 'inventory_item_id' => ''];
+            ? [
+                'action' => $r->action,
+                'role' => $r->role,
+                'inventory_item_id' => (string) $r->inventory_item_id,
+                'quantity_used' => $r->quantity_used !== null ? (fmod((float) $r->quantity_used, 1.0) == 0.0 ? (string) (int) $r->quantity_used : (string) $r->quantity_used) : '',
+            ]
+            : ['action' => '', 'role' => '', 'inventory_item_id' => '', 'quantity_used' => ''];
         $this->showAddon = true;
     }
 
@@ -134,6 +139,7 @@ class Options extends Component
             'rule.action' => ['nullable', Rule::in(['', 'add', 'replace'])],
             'rule.role' => ['exclude_if:rule.action,', 'required', 'string', 'max:30', new DisplayName('“milk”')],
             'rule.inventory_item_id' => ['exclude_if:rule.action,', 'required', Rule::exists('inventory_items', 'id')->whereNull('deleted_at')],
+            'rule.quantity_used' => ['nullable', 'numeric', 'min:0.01', 'max:5000'],
         ], [
             'rule.role.required' => 'Name the role, e.g. milk.',
             'rule.inventory_item_id.required' => 'Choose the inventory item.',
@@ -150,6 +156,7 @@ class Options extends Component
                     'action' => $this->rule['action'],
                     'role' => mb_strtolower(trim($this->rule['role'])),
                     'inventory_item_id' => (int) $this->rule['inventory_item_id'],
+                    'quantity_used' => filled($this->rule['quantity_used'] ?? '') ? round((float) $this->rule['quantity_used'], 2) : null,
                 ]);
             }
             $after = $addon->ingredientRules()->with('item')->get()->map(fn ($r) => "{$r->action} {$r->role}: {$r->item->name}")->all();
@@ -173,7 +180,7 @@ class Options extends Component
         return view('livewire.products.options', [
             'categories' => Category::withCount('products')->orderBy('sort_order')->orderBy('name')->get(),
             'addons' => Addon::withCount('products')->with('ingredientRules.item')->orderBy('name')->get(),
-            'inventoryItems' => InventoryItem::where('is_active', true)->orderBy('name')->get(['id', 'name', 'unit']),
+            'inventoryItems' => InventoryItem::where('is_active', true)->orderBy('name')->get(['id', 'name', 'unit', 'base_unit']),
         ]);
     }
 }

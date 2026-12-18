@@ -15,7 +15,8 @@ class ShiftStockCheck extends Model
 
     protected $fillable = [
         'cash_shift_id', 'inventory_item_id', 'expected_sealed', 'counted_sealed', 'stocked_out', 'wasted', 'expired',
-        'open_unit_finished', 'note', 'checked_by', 'checked_at',
+        'open_unit_finished', 'expected_open_amount', 'counted_open_amount', 'open_variance', 'open_unit',
+        'note', 'checked_by', 'checked_at',
     ];
 
     protected function casts(): array
@@ -27,6 +28,9 @@ class ShiftStockCheck extends Model
             'wasted' => 'integer',
             'expired' => 'integer',
             'open_unit_finished' => 'boolean',
+            'expected_open_amount' => 'decimal:2',
+            'counted_open_amount' => 'decimal:2',
+            'open_variance' => 'decimal:2',
             'checked_at' => 'datetime',
         ];
     }
@@ -52,10 +56,12 @@ class ShiftStockCheck extends Model
         return $this->counted_sealed - $this->expected_sealed;
     }
 
-    /** Worth a manager's look: the shelf differed from the records, or staff left a note. */
+    /** Worth a manager's look: the shelf or open bar level differed from the records, or staff left a note. */
     public function needsAttention(): bool
     {
-        return $this->outcome() !== 'Matched' || filled($this->note);
+        return $this->outcome() !== 'Matched'
+            || ($this->open_variance !== null && abs((float) $this->open_variance) >= 0.01)
+            || filled($this->note);
     }
 
     /** Short description for lists and reports, e.g. "2 stocked out · 1 wasted" or "Matched". */
@@ -73,6 +79,11 @@ class ShiftStockCheck extends Model
         }
         if ($this->difference() > 0) {
             $parts[] = $this->difference().' more than recorded';
+        }
+        if ($this->open_variance !== null && abs((float) $this->open_variance) >= 0.01) {
+            $v = (float) $this->open_variance;
+            $fmt = fmod(abs($v), 1.0) == 0.0 ? number_format(abs($v), 0) : number_format(abs($v), 2);
+            $parts[] = 'bar '.($v > 0 ? '+' : '−').$fmt.($this->open_unit ? ' '.$this->open_unit : '');
         }
 
         return $parts ? implode(' · ', $parts) : 'Matched';

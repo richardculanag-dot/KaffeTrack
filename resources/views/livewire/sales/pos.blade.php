@@ -1,4 +1,4 @@
-<div x-data="pos(@js($catalog), @js($discounts), @js($vat), @js($providers), @js(\App\Models\Order::tableCount()))" @keydown.window="shortcuts($event)"
+<div x-data="pos(@js($catalog), @js($discounts), @js($vat), @js($providers), @js(\App\Models\Order::tableCount()), @js($nextQueue))" @keydown.window="shortcuts($event)"
      class="relative -mx-4 -my-6 flex h-[calc(100dvh-4rem)] sm:-mx-6 lg:-mx-8">
 
     {{-- ─────────────── No open shift: open the drawer right here ─────────────── --}}
@@ -20,13 +20,17 @@
         </div>
     @endunless
 
-    {{-- ─────────────── Catalogue ─────────────── --}}
+    {{-- ─────────────── Embedded FIFO Queue + Drink Catalogue ─────────────── --}}
     <section class="flex min-w-0 flex-1 flex-col">
+        @if ($shift)
+            <livewire:sales.pos-queue />
+        @endif
+
         <div class="space-y-3 border-b border-sage-200 bg-white px-4 py-3 sm:px-6">
             <div class="relative">
                 <x-icon name="search" class="pointer-events-none absolute left-3.5 top-1/2 size-5 -translate-y-1/2 text-sage-400" />
-                <input type="search" x-model="search" data-search placeholder="Search the menu…  (press / )" aria-label="Search the menu"
-                       class="field py-3 pl-11 text-base">
+                <input type="search" x-model="search" data-search placeholder="Search HEIM drinks…  (press / )" aria-label="Search the menu"
+                       class="field py-2.5 pl-11 text-base">
             </div>
             <div class="-mx-1 flex gap-2 overflow-x-auto px-1 pb-1" role="tablist" aria-label="Menu categories" x-show="!search">
                 <template x-for="cat in catalog" :key="cat.id">
@@ -48,14 +52,24 @@
             <div class="grid grid-cols-2 gap-3 md:grid-cols-3 2xl:grid-cols-4">
                 <template x-for="product in visibleProducts" :key="product.id">
                     <button type="button" @click="choose(product)"
-                            class="group relative flex min-h-[132px] flex-col rounded-[var(--radius-panel)] border border-sage-200 bg-white p-4 text-left transition hover:-translate-y-0.5 hover:border-leaf-300 hover:shadow-[0_8px_20px_-12px_rgba(23,58,44,.45)] active:translate-y-0 active:scale-[.99]">
+                            :aria-disabled="product.out_of_stock ? 'true' : 'false'"
+                            class="group relative flex min-h-[132px] flex-col rounded-[var(--radius-panel)] border p-4 text-left transition"
+                            :class="product.out_of_stock
+                                ? 'cursor-not-allowed border-danger-600/25 bg-sage-100/75 opacity-65'
+                                : 'border-sage-200 bg-white hover:-translate-y-0.5 hover:border-leaf-300 hover:shadow-[0_8px_20px_-12px_rgba(23,58,44,.45)] active:translate-y-0 active:scale-[.99]'">
                         <template x-if="product.image">
                             <img :src="product.image" alt="" class="mb-3 h-24 w-full rounded-lg object-cover">
                         </template>
-                        <span class="font-display text-[1.05rem] font-semibold leading-snug" x-text="product.name"></span>
+                        <div class="flex items-start justify-between gap-2">
+                            <span class="font-display text-[1.05rem] font-semibold leading-snug" x-text="product.name"></span>
+                            <span x-show="product.out_of_stock" x-cloak class="badge-red shrink-0 text-[11px]">Sold out</span>
+                        </div>
                         <span class="mt-1 text-[13px] text-sage-500" x-text="product.variants.map(v => v.name).join(' · ')"></span>
-                        <span x-show="product.stock_note" x-cloak class="mt-1.5 flex items-start gap-1 text-xs font-medium text-warn-700"><x-icon name="alert" class="mt-px size-3.5 shrink-0" /><span x-text="product.stock_note"></span></span>
-                        <span class="mt-auto pt-3 text-[15px] font-semibold text-leaf-700 tabular" x-text="priceLabel(product)"></span>
+                        <span x-show="product.stock_note" x-cloak class="mt-1.5 flex items-start gap-1 text-xs font-medium"
+                              :class="product.out_of_stock ? 'text-danger-700' : 'text-warn-700'">
+                            <x-icon name="alert" class="mt-px size-3.5 shrink-0" /><span x-text="product.stock_note"></span>
+                        </span>
+                        <span class="mt-auto pt-3 text-[15px] font-semibold tabular" :class="product.out_of_stock ? 'text-sage-500' : 'text-leaf-700'" x-text="priceLabel(product)"></span>
                         <span x-show="inCartCount(product.id)" x-cloak
                               class="absolute right-3 top-3 grid size-7 place-items-center rounded-full bg-crema-500 text-[13px] font-bold text-white"
                               x-text="inCartCount(product.id)" :aria-label="inCartCount(product.id) + ' in cart'"></span>
@@ -63,7 +77,7 @@
                 </template>
             </div>
             <div x-show="!visibleProducts.length" x-cloak>
-                <x-empty-state icon="search" title="No matching products" description="Check the spelling, or clear the search to browse by category." />
+                <x-empty-state icon="search" title="No matching drinks" description="Check the spelling, or clear the search to browse by category." />
             </div>
         </div>
     </section>
@@ -82,7 +96,7 @@
         <div class="flex items-center justify-between px-5 pb-3 pt-4">
             <div>
                 <p class="text-[13px] font-medium text-sage-600">New order</p>
-                <p class="font-display text-[1.7rem] font-bold leading-none text-crema-700">#{{ $nextQueue }}</p>
+                <p class="font-display text-[1.7rem] font-bold leading-none text-crema-700">#<span x-text="nextQueue">{{ $nextQueue }}</span></p>
             </div>
             <div class="flex items-center gap-1">
                 <button type="button" class="btn-ghost btn-sm" @click="clearCart()" :disabled="!cart.length" title="Clear order (F4)">
@@ -103,10 +117,10 @@
                 </div>
                 <input type="text" x-model="meta.customer_name" maxlength="100" placeholder="Customer name (optional)" aria-label="Customer name" class="field py-2 text-sm">
 
-                {{-- Dine-in table: pick, don't type (only valid tables can be chosen). Count comes from Admin → Settings. --}}
+                {{-- Dine-in table: pick, don't type (Tables 1..N from Admin → Settings). --}}
                 <div x-show="meta.order_type === 'dine_in'" x-cloak>
                     <p id="table-label" class="mb-1.5 text-xs font-semibold text-sage-600">Table <span class="font-normal text-sage-500">(optional)</span></p>
-                    <div role="radiogroup" aria-labelledby="table-label" aria-describedby="table-number-error" class="grid grid-cols-6 gap-1.5">
+                    <div role="radiogroup" aria-labelledby="table-label" aria-describedby="table-number-error" class="grid grid-cols-5 gap-1.5">
                         <button type="button" role="radio" x-ref="tableNone" :aria-checked="!meta.table_number ? 'true' : 'false'" @click="meta.table_number = ''"
                                 class="rounded-lg py-1.5 text-xs font-semibold transition"
                                 :class="!meta.table_number ? 'bg-leaf-600 text-white' : 'bg-sage-100 text-sage-600 hover:bg-sage-200'">None</button>
@@ -125,8 +139,8 @@
                 <template x-if="!cart.length">
                     <div class="flex h-full flex-col items-center justify-center py-10 text-center">
                         <span class="grid size-12 place-items-center rounded-2xl bg-sage-100 text-sage-400"><x-icon name="coffee" class="size-6" /></span>
-                        <p class="mt-3 font-semibold">No items yet</p>
-                        <p class="text-sm text-sage-500">Tap a product on the left to add it.</p>
+                        <p class="mt-3 font-semibold">No drinks yet</p>
+                        <p class="text-sm text-sage-500">Tap a drink on the left to add it.</p>
                     </div>
                 </template>
                 <ul class="divide-y divide-sage-100">
@@ -160,7 +174,7 @@
                 <div id="cart-end"></div>
             </div>
 
-            {{-- Totals --}}
+            {{-- Totals & Upfront Charge --}}
             <div class="border-t border-dashed border-sage-300 px-4 pb-4 pt-3">
                 <div class="flex gap-2">
                     <select x-model="meta.discount_id" aria-label="Discount" class="field appearance-none py-2 text-sm">
@@ -188,7 +202,6 @@
                     Charge <span x-text="peso(totals.total)"></span>
                     <kbd class="ml-1 rounded bg-white/15 px-1.5 text-xs font-medium">F9</kbd>
                 </button>
-                <button type="button" class="btn-ghost btn-sm mt-1.5 w-full" @click="saveUnpaid()" :disabled="!cart.length || saving" x-text="saving ? 'Saving…' : 'Save as unpaid (pay later)'">Save as unpaid (pay later)</button>
             </div>
         </div>
         <div class="h-3"></div>
@@ -216,15 +229,15 @@
                             <legend class="field-label">Size</legend>
                             <div class="grid grid-cols-2 gap-2">
                                 <template x-for="v in picker.product.variants" :key="v.id">
-                                    <label class="flex cursor-pointer items-center gap-3 rounded-xl border-2 px-3.5 py-3 transition has-[:focus-visible]:ring-4 has-[:focus-visible]:ring-leaf-100"
-                                           :class="picker.variantId === v.id ? 'border-leaf-600 bg-leaf-50' : 'border-sage-200 bg-white hover:border-sage-300'">
-                                        <input type="radio" class="sr-only" name="variant" :value="v.id" x-model.number="picker.variantId">
+                                    <label class="flex items-center gap-3 rounded-xl border-2 px-3.5 py-3 transition has-[:focus-visible]:ring-4 has-[:focus-visible]:ring-leaf-100"
+                                           :class="v.out_of_stock ? 'cursor-not-allowed border-sage-200 bg-sage-100 opacity-55' : (picker.variantId === v.id ? 'cursor-pointer border-leaf-600 bg-leaf-50' : 'cursor-pointer border-sage-200 bg-white hover:border-sage-300')">
+                                        <input type="radio" class="sr-only" name="variant" :value="v.id" :disabled="v.out_of_stock" x-model.number="picker.variantId">
                                         <span class="grid size-5 shrink-0 place-items-center rounded-full border-2 transition"
                                               :class="picker.variantId === v.id ? 'border-leaf-600 bg-leaf-600 text-white' : 'border-sage-300'">
                                             <x-icon name="check" class="size-3" stroke="3.5" x-show="picker.variantId === v.id" />
                                         </span>
                                         <span class="flex-1 font-semibold" x-text="v.name"></span>
-                                        <span class="text-sm tabular text-sage-600" x-text="peso(v.price)"></span>
+                                        <span class="text-sm tabular text-sage-600" x-text="v.out_of_stock ? 'Out' : peso(v.price)"></span>
                                     </label>
                                 </template>
                             </div>
@@ -235,10 +248,11 @@
                             <div class="flex flex-wrap gap-2">
                                 <template x-for="a in picker.product.addons" :key="a.id">
                                     <button type="button" @click="toggleAddon(a.id)" :aria-pressed="picker.addonIds.includes(a.id)"
-                                            class="flex items-center gap-1.5 rounded-full border px-3.5 py-2 text-sm font-medium transition"
+                                            :disabled="a.out_of_stock && !picker.addonIds.includes(a.id)"
+                                            class="flex items-center gap-1.5 rounded-full border px-3.5 py-2 text-sm font-medium transition disabled:cursor-not-allowed disabled:opacity-50"
                                             :class="picker.addonIds.includes(a.id) ? 'border-leaf-600 bg-leaf-600 text-white' : 'border-sage-300 hover:bg-sage-50'">
                                         <x-icon name="check" class="size-3.5" x-show="picker.addonIds.includes(a.id)" />
-                                        <span x-text="a.name"></span><span class="opacity-75" x-text="'+' + peso(a.price)"></span>
+                                        <span x-text="a.name"></span><span class="opacity-75" x-text="a.out_of_stock ? '(Out)' : '+' + peso(a.price)"></span>
                                     </button>
                                 </template>
                             </div>
@@ -255,7 +269,7 @@
                             </div>
                             <div class="min-w-48 flex-1">
                                 <label for="picker-notes" class="field-label">Notes for the barista <span class="font-normal text-sage-400">(optional)</span></label>
-                                <input id="picker-notes" type="text" x-model="picker.notes" maxlength="120" placeholder="e.g. less ice, extra hot" class="field">
+                                <input id="picker-notes" type="text" x-model="picker.notes" maxlength="120" placeholder="e.g. less ice, less sweet, extra hot" class="field">
                             </div>
                         </div>
                     </div>
@@ -269,11 +283,11 @@
         </form>
     </div>
 
-    {{-- ─────────────── Payment ─────────────── --}}
+    {{-- ─────────────── Upfront Payment (Cash, E-wallet, Bank transfer — HEIM Verified Methods) ─────────────── --}}
     <div x-show="pay.open" x-cloak class="fixed inset-0 z-[70] flex items-end justify-center sm:items-center sm:p-4" role="dialog" aria-modal="true" aria-labelledby="pay-title"
          @keydown.escape.window="!pay.busy && (pay.open = false)">
         <div x-show="pay.open" x-transition.opacity class="absolute inset-0 bg-pine-950/45" @click="!pay.busy && (pay.open = false)"></div>
-        <form x-show="pay.open" x-trap.noscroll="pay.open" @submit.prevent="submit(true)"
+        <form x-show="pay.open" x-trap.noscroll="pay.open" @submit.prevent="submit()"
               x-transition:enter="transition duration-200 ease-out" x-transition:enter-start="opacity-0 translate-y-6 sm:scale-[.98]" x-transition:enter-end="opacity-100 translate-y-0 scale-100"
               class="relative w-full max-w-md rounded-t-2xl bg-white shadow-2xl sm:rounded-2xl">
             <div class="flex items-start justify-between border-b border-sage-200 px-6 py-4">
@@ -290,8 +304,8 @@
                 </div>
 
                 <div class="grid grid-cols-3 gap-2" role="radiogroup" aria-label="Payment method">
-                    @foreach (['cash' => ['Cash', 'banknote'], 'card' => ['Card', 'card'], 'online' => ['Online', 'phone']] as $m => [$label, $icon])
-                        <button type="button" role="radio" :aria-checked="pay.method === '{{ $m }}'" @click="pay.method = '{{ $m }}'; pay.error = ''; pay.provider = '{{ $m === 'online' ? 'GCash' : ($m === 'card' ? 'Visa' : '') }}'; $nextTick(() => ($refs.tendered && pay.method === 'cash') ? $refs.tendered.focus() : $refs.reference?.focus())"
+                    @foreach (['cash' => ['Cash', 'banknote'], 'ewallet' => ['E-wallet', 'phone'], 'bank_transfer' => ['Bank transfer', 'finance']] as $m => [$label, $icon])
+                        <button type="button" role="radio" :aria-checked="pay.method === '{{ $m }}'" @click="selectMethod('{{ $m }}')"
                                 class="flex flex-col items-center gap-1.5 rounded-xl border-2 py-3 text-sm font-semibold transition"
                                 :class="pay.method === '{{ $m }}' ? 'border-leaf-600 bg-leaf-50 text-leaf-800' : 'border-sage-200 text-sage-600 hover:border-sage-300'">
                             <x-icon :name="$icon" /> {{ $label }}
@@ -317,18 +331,24 @@
                     </div>
                 </div>
 
-                <div x-show="pay.method !== 'cash'" x-cloak class="grid grid-cols-5 gap-3">
-                    <div class="col-span-2">
-                        <label for="provider" class="field-label">Provider</label>
-                        <select id="provider" x-model="pay.provider" class="field appearance-none">
-                            <template x-for="p in (providers[pay.method] ?? [])" :key="p"><option :value="p" x-text="p"></option></template>
-                        </select>
+                <div x-show="pay.method !== 'cash'" x-cloak class="space-y-3">
+                    <div class="grid grid-cols-5 gap-3">
+                        <div class="col-span-2">
+                            <label for="provider" class="field-label" x-text="pay.method === 'ewallet' ? 'E-wallet' : 'Bank'"></label>
+                            <select id="provider" x-model="pay.provider" class="field appearance-none">
+                                <template x-for="p in (providers[pay.method] ?? [])" :key="p"><option :value="p" x-text="p"></option></template>
+                            </select>
+                        </div>
+                        <div class="col-span-3">
+                            <label for="payer_name" class="field-label">Sender / account name <span class="text-danger-600">*</span></label>
+                            <input id="payer_name" x-ref="payerName" type="text" x-model="pay.payerName" maxlength="100" placeholder="e.g. Ana Reyes" class="field" autocomplete="off">
+                        </div>
                     </div>
-                    <div class="col-span-3">
-                        <label for="reference" class="field-label">Reference no. <span class="text-danger-600">*</span></label>
-                        <input id="reference" x-ref="reference" type="text" x-model="pay.reference" maxlength="100" placeholder="From the slip / app" class="field" autocomplete="off">
+                    <div>
+                        <label for="reference" class="field-label">Transaction reference no. <span class="text-danger-600">*</span></label>
+                        <input id="reference" x-ref="reference" type="text" x-model="pay.reference" maxlength="50" placeholder="6+ alphanumeric characters from confirmation receipt" class="field font-mono uppercase" autocomplete="off">
                     </div>
-                    <p class="col-span-5 -mt-1 text-xs text-sage-500">Process the payment on the terminal or e-wallet first, then record its reference number here.</p>
+                    <p class="text-xs text-sage-500">Verify the transfer on HEIM's GCash or bank screen first, then enter the sender name and unique reference number.</p>
                 </div>
 
                 <p x-show="pay.error" x-cloak class="flex items-start gap-2 rounded-lg bg-danger-50 px-3 py-2.5 text-sm text-danger-700" role="alert">
@@ -352,9 +372,9 @@
              class="relative w-full max-w-sm overflow-hidden rounded-3xl bg-white text-center shadow-2xl">
             <div class="bg-pine-900 px-6 pb-7 pt-8 text-white">
                 <span class="mx-auto grid size-14 place-items-center rounded-full bg-leaf-400 text-pine-900"><x-icon name="check" class="size-8" stroke="2.75" /></span>
-                <p id="done-title" class="mt-4 text-sm text-leaf-200/80" x-text="result?.paid ? 'Order placed and paid' : 'Order saved — not yet paid'"></p>
+                <p id="done-title" class="mt-4 text-sm text-leaf-200/80">Order paid &amp; added to queue</p>
                 <p class="font-display text-[3.5rem] font-bold leading-none text-crema-100">#<span x-text="result?.queue_number"></span></p>
-                <p class="mt-1 text-sm text-leaf-200/70">Call this number when the order is ready</p>
+                <p class="mt-1 text-sm text-leaf-200/70">Tap Done / Serve in the POS queue once handed over</p>
             </div>
             <div class="space-y-1 px-6 py-5">
                 <template x-if="result?.paid && result?.change > 0">

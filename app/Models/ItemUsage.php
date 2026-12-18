@@ -18,12 +18,45 @@ class ItemUsage extends Model
     public const STATUS_DISCARDED = 'discarded';
 
     protected $fillable = [
-        'inventory_item_id', 'stock_batch_id', 'status', 'opened_by', 'opened_at', 'closed_by', 'closed_at', 'notes', 'created_at', 'updated_at'
+        'inventory_item_id', 'stock_batch_id', 'status', 'initial_amount', 'remaining_amount', 'amount_unit',
+        'opened_by', 'opened_at', 'closed_by', 'closed_at', 'notes', 'created_at', 'updated_at',
     ];
 
     protected function casts(): array
     {
-        return ['opened_at' => 'datetime', 'closed_at' => 'datetime'];
+        return [
+            'initial_amount' => 'decimal:2',
+            'remaining_amount' => 'decimal:2',
+            'opened_at' => 'datetime',
+            'closed_at' => 'datetime',
+        ];
+    }
+
+    public function hasRemainingTrack(): bool
+    {
+        return $this->initial_amount !== null && (float) $this->initial_amount > 0 && $this->remaining_amount !== null;
+    }
+
+    public function remainingPercent(): ?int
+    {
+        if (! $this->hasRemainingTrack()) {
+            return null;
+        }
+        $pct = ((float) $this->remaining_amount / (float) $this->initial_amount) * 100;
+
+        return max(0, min(100, (int) round($pct)));
+    }
+
+    public function remainingLabel(): ?string
+    {
+        if (! $this->hasRemainingTrack()) {
+            return null;
+        }
+        $rem = (float) $this->remaining_amount;
+        $init = (float) $this->initial_amount;
+        $fmt = fn (float $v) => fmod($v, 1.0) == 0.0 ? number_format($v, 0) : number_format($v, 1);
+
+        return "{$fmt($rem)} / {$fmt($init)} {$this->amount_unit}";
     }
 
     public function item(): BelongsTo

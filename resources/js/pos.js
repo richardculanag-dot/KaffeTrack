@@ -2,18 +2,19 @@
  |--------------------------------------------------------------------------
  | POS cart (Alpine component)
  |--------------------------------------------------------------------------
- | The cart is client-side for instant feedback; the server recomputes everything on checkout.
- | computeTotals() mirrors App\Services\OrderPricing so the cashier sees exactly what will be charged.
- | The cart is saved to localStorage so an accidental refresh doesn't lose an order (error recovery).
+ | The cart is client-side for instant touch feedback; the server recomputes everything and
+ | enforces BOM raw-ingredient stock availability under database locks on checkout.
+ | Upfront payment (Cash, E-wallet, or Bank transfer) is required before entering the FIFO queue.
  */
-const STORAGE_KEY = 'kaffetrack.pos.cart.v1';
+const STORAGE_KEY = 'kaffetrack.pos.cart.v2';
 
-export default (catalog, discounts, vat, providers, maxTable = 10) => ({
+export default (catalog, discounts, vat, providers, maxTable = 8, initialNextQueue = 1) => ({
     catalog,
     discounts,
     vat,
     providers,
-    maxTable, // App\Models\Order::tableCount() — number of dine-in tables
+    maxTable,
+    nextQueue: initialNextQueue,
 
     activeCategory: catalog[0]?.id ?? null,
     search: '',
@@ -24,14 +25,12 @@ export default (catalog, discounts, vat, providers, maxTable = 10) => ({
     // Product customiser
     picker: { open: false, product: null, variantId: null, addonIds: [], quantity: 1, notes: '', editIndex: null },
 
-    // Payment
-    pay: { open: false, method: 'cash', tendered: '', provider: '', reference: '', busy: false, error: '' },
-    saving: false, // "Save as unpaid" in progress
-    // One id per order attempt: if the connection drops and the cashier retries, the server returns the
-    // order it already created instead of making a second one. A new id is made once the cart changes.
+    // Upfront Payment (HEIM methods: cash, ewallet, bank_transfer — no card)
+    pay: { open: false, method: 'cash', tendered: '', provider: '', payerName: '', reference: '', busy: false, error: '' },
+
     checkoutId: null,
-    cartOpen: false, // small screens
-    result: null, // success screen
+    cartOpen: false,
+    result: null,
 
     init() {
         try {
@@ -41,7 +40,7 @@ export default (catalog, discounts, vat, providers, maxTable = 10) => ({
                 this.meta = { ...this.meta, ...saved.meta };
                 this.$nextTick(() => this.$store.toasts.push({ type: 'info', message: 'Restored the order you were working on.' }));
             }
-        } catch (e) { /* storage unavailable — fine */ }
+        } catch (e) { /* storage unavailable */ }
 
         this.$watch('cart', () => { this.persist(); this.checkoutId = null; });
         this.$watch('meta', () => this.persist());
@@ -82,12 +81,16 @@ export default (catalog, discounts, vat, providers, maxTable = 10) => ({
 
     /* ── Adding items ─────────────────────────────────────── */
     choose(product) {
-        // Fast path: one size, no add-ons → straight into the cart.
-        if (product.variants.length === 1 && product.addons.length === 0) {
-            this.addLine(product, product.variants[0], [], 1, '');
+        if (product.out_of_stock) {
+            this.$store.toasts.push({ type: 'error', message: `${product.name} cannot be ordered — ${product.stock_note || 'required ingredients are out of stock'}.` });
             return;
         }
-        this.picker = { open: true, product, variantId: product.variants[0].id, addonIds: [], quantity: 1, notes: '', editIndex: null };
+        const firstAvailable = product.variants.find((v) => !v.out_of_stock) ?? product.variants[0];
+        if (product.variants.length === 1 && product.addons.length === 0 && !firstAvailable.needs_swap) {
+            this.addLine(product, firstAvailable, [], 1, '');
+            return;
+        }
+        this.picker = { open: true, product, variantId: firstAvailable.id, addonIds: [], quantity: 1, notes: '', editIndex: null };
     },
 
     editLine(index) {
@@ -108,17 +111,27 @@ export default (catalog, discounts, vat, providers, maxTable = 10) => ({
     },
 
     toggleAddon(id) {
+        const addon = this.picker.product?.addons.find((a) => a.id === id);
+        if (addon?.out_of_stock && !this.picker.addonIds.includes(id)) {
+            this.$store.toasts.push({ type: 'error', message: `${addon.name} is currently out of stock.` });
+            return;
+        }
         const i = this.picker.addonIds.indexOf(id);
         i === -1 ? this.picker.addonIds.push(id) : this.picker.addonIds.splice(i, 1);
     },
 
     confirmPicker() {
         const p = this.picker.product;
+        const v = this.pickerVariant;
+        if (!v || v.out_of_stock) {
+            this.$store.toasts.push({ type: 'error', message: 'Selected cup size is out of stock.' });
+            return;
+        }
         const addons = p.addons.filter((a) => this.picker.addonIds.includes(a.id));
         if (this.picker.editIndex !== null) {
             this.cart.splice(this.picker.editIndex, 1);
         }
-        this.addLine(p, this.pickerVariant, addons, this.picker.quantity, this.picker.notes, this.picker.editIndex);
+        this.addLine(p, v, addons, this.picker.quantity, this.picker.notes, this.picker.editIndex);
         this.picker.open = false;
     },
 
@@ -151,7 +164,6 @@ export default (catalog, discounts, vat, providers, maxTable = 10) => ({
     },
 
     flash(index) {
-        // Brief highlight so the cashier sees which line changed.
         this.cart[index].flash++;
         this.$nextTick(() => document.getElementById('cart-end')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }));
     },
@@ -166,7 +178,6 @@ export default (catalog, discounts, vat, providers, maxTable = 10) => ({
     },
     removeLine(i) {
         const [removed] = this.cart.splice(i, 1);
-        // Undo instead of a confirmation dialog for a cheap, reversible action.
         this.lastRemoved = { line: removed, index: i };
         this.$store.toasts.push({ type: 'info', message: `Removed ${removed.name}.`, action: { label: 'Undo', handler: () => this.undoRemove() } });
     },
@@ -221,10 +232,6 @@ export default (catalog, discounts, vat, providers, maxTable = 10) => ({
     },
 
     /* ── Checkout ─────────────────────────────────────────── */
-    /**
-     * '' when the table choice is fine (or not needed). Tables are picked from buttons, so this only
-     * catches a stale value restored from a saved cart, e.g. after the number of tables was reduced.
-     */
     get tableError() {
         if (this.meta.order_type !== 'dine_in' || this.meta.table_number === '' || this.meta.table_number == null) return '';
         const n = Number(this.meta.table_number);
@@ -241,23 +248,47 @@ export default (catalog, discounts, vat, providers, maxTable = 10) => ({
             this.$refs.tableNone?.focus();
             return false;
         }
-        if (this.selectedDiscount?.requires_id && !this.meta.discount_id_number.trim()) {
-            this.$store.toasts.push({ type: 'error', message: `Enter the ${this.selectedDiscount.name} ID number before charging.` });
-            this.$refs.discountId?.focus();
-            return false;
+        if (this.selectedDiscount?.requires_id) {
+            const idVal = this.meta.discount_id_number.trim();
+            if (!idVal) {
+                this.$store.toasts.push({ type: 'error', message: `Enter the ${this.selectedDiscount.name} ID number before charging.` });
+                this.$refs.discountId?.focus();
+                return false;
+            }
+            if (idVal.length < 4) {
+                this.$store.toasts.push({ type: 'error', message: `Enter a valid ${this.selectedDiscount.name} ID number (at least 4 characters).` });
+                this.$refs.discountId?.focus();
+                return false;
+            }
         }
         return true;
     },
 
+    selectMethod(method) {
+        this.pay.method = method;
+        this.pay.error = '';
+        if (method !== 'cash') {
+            this.pay.provider = (this.providers[method] ?? [])[0] ?? '';
+        } else {
+            this.pay.provider = '';
+        }
+        this.$nextTick(() => {
+            if (method === 'cash') {
+                this.$refs.tendered?.focus();
+            } else {
+                this.$refs.payerName?.focus();
+            }
+        });
+    },
+
     openPayment() {
         if (!this.validateOrder()) return;
-        this.pay = { open: true, method: 'cash', tendered: '', provider: '', reference: '', busy: false, error: '' };
+        this.pay = { open: true, method: 'cash', tendered: '', provider: '', payerName: '', reference: '', busy: false, error: '' };
         this.$nextTick(() => this.$refs.tendered?.focus());
     },
 
     get quickCash() {
         const t = this.totals.total;
-        // The exact amount first (e.g. ₱107.14 after a Senior/PWD discount), then round notes.
         const set = new Set([t, Math.ceil(t), Math.ceil(t / 50) * 50, Math.ceil(t / 100) * 100, Math.ceil(t / 500) * 500, Math.ceil(t / 1000) * 1000]);
         return [...set].filter((v) => v >= t).slice(0, 5);
     },
@@ -270,7 +301,7 @@ export default (catalog, discounts, vat, providers, maxTable = 10) => ({
     get canPay() {
         if (this.pay.busy) return false;
         if (this.pay.method === 'cash') return parseFloat(this.pay.tendered) >= this.totals.total;
-        return this.pay.reference.trim().length >= 4;
+        return this.pay.payerName.trim().length >= 2 && /^[A-Za-z0-9][A-Za-z0-9\-]{5,49}$/.test(this.pay.reference.trim());
     },
 
     payload() {
@@ -279,7 +310,6 @@ export default (catalog, discounts, vat, providers, maxTable = 10) => ({
             meta: {
                 ...this.meta,
                 discount_id: this.meta.discount_id || null,
-                // Sent as a number ("07" → 7); empty or takeout → no table.
                 table_number: this.meta.order_type === 'dine_in' && this.meta.table_number !== '' ? Number(this.meta.table_number) : null,
             },
         };
@@ -288,54 +318,54 @@ export default (catalog, discounts, vat, providers, maxTable = 10) => ({
     newCheckoutId() {
         try {
             if (crypto?.randomUUID) return crypto.randomUUID();
-        } catch (e) { /* not a secure context — fall back */ }
+        } catch (e) { /* fallback */ }
         return Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 12);
     },
 
-    async submit(withPayment) {
-        if (!this.validateOrder() || this.saving || this.pay.busy) return;
-        const { cart, meta } = this.payload();
-        let payment = null;
-
-        if (withPayment) {
-            if (!this.canPay) {
-                this.pay.error = this.pay.method === 'cash'
-                    ? 'Cash received must be at least the amount due.'
-                    : 'Enter the transaction reference number (at least 4 characters).';
-                return;
-            }
-            payment = {
-                method: this.pay.method,
-                amount_tendered: this.pay.method === 'cash' ? parseFloat(this.pay.tendered) : null,
-                provider: this.pay.method === 'cash' ? null : this.pay.provider || null,
-                reference_number: this.pay.method === 'cash' ? null : this.pay.reference.trim(),
-            };
-            this.pay.busy = true;
-            this.pay.error = '';
-        } else {
-            this.saving = true;
+    async submit() {
+        if (!this.validateOrder() || this.pay.busy) return;
+        if (!this.canPay) {
+            this.pay.error = this.pay.method === 'cash'
+                ? 'Cash received must be at least the amount due.'
+                : 'Enter both the sender/account name (2+ chars) and a valid reference number (6+ letters/numbers).';
+            return;
         }
 
+        const { cart, meta } = this.payload();
+        const payment = {
+            method: this.pay.method,
+            amount_tendered: this.pay.method === 'cash' ? parseFloat(this.pay.tendered) : null,
+            provider: this.pay.method === 'cash' ? null : this.pay.provider || null,
+            payer_name: this.pay.method === 'cash' ? null : this.pay.payerName.trim(),
+            reference_number: this.pay.method === 'cash' ? null : this.pay.reference.trim().toUpperCase(),
+        };
+
+        this.pay.busy = true;
+        this.pay.error = '';
         this.checkoutId ??= this.newCheckoutId();
+
         let res;
         try {
-            // If the request is lost, Livewire's promise may never settle — give up waiting after 20 s
-            // so the dialog never freezes. Retrying is safe because of checkoutId.
             res = await Promise.race([
                 this.$wire.checkout(cart, meta, payment, this.checkoutId),
                 new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 20000)),
             ]);
         } catch (e) {
-            res = { ok: false, message: 'Connection problem — the order may not have been saved. Check the connection and try again; it will not be recorded twice.' };
+            res = { ok: false, message: 'Connection problem — check the connection and try again; the order will not be recorded twice.' };
         } finally {
             this.pay.busy = false;
-            this.saving = false;
         }
 
         if (!res?.ok) {
-            const message = res?.message ?? 'Something went wrong. Please try again.';
-            withPayment ? (this.pay.error = message) : this.$store.toasts.push({ type: 'error', message });
+            this.pay.error = res?.message ?? 'Something went wrong. Please try again.';
             return;
+        }
+
+        if (Array.isArray(res.catalog)) {
+            this.catalog = res.catalog;
+        }
+        if (res.next_queue) {
+            this.nextQueue = res.next_queue;
         }
 
         this.pay.open = false;
@@ -343,15 +373,6 @@ export default (catalog, discounts, vat, providers, maxTable = 10) => ({
         this.result = res;
         this.clearCart(true);
         this.checkoutId = null;
-    },
-
-    saveUnpaid() {
-        if (!this.validateOrder()) return;
-        this.$confirm({
-            title: 'Save without payment?',
-            message: 'The order goes to the queue as unpaid. Collect payment from the Order queue before handing it over.',
-            confirmText: 'Save unpaid order',
-        }, () => this.submit(false));
     },
 
     newOrder() {

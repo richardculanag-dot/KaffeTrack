@@ -16,47 +16,73 @@ use App\Services\RecipeResolver;
 use Illuminate\Database\Seeder;
 
 /**
- * DEMO links between the seeded menu and the seeded inventory (Sales ↔ Inventory integration).
- *
- * Safe to run more than once, and on a database that is already seeded:
- *   php artisan db:seed --class=SalesInventoryLinkSeeder
- * It only creates what is missing:
- *   1. which inventory items each demo product uses, and what each add-on changes;
- *   2. for the last 7 days of demo orders, which items each sold line used;
- *   3. for the last 7 days of closed demo shifts, an end-of-shift stock check that matched
- *      (so the reports have history to show — a live demo shift shows real differences).
+ * Links every HEIM menu drink (37 drinks) and add-on (7 add-ons) to its specific
+ * standard café Bill of Materials (BOM) raw-ingredient quantities (g, ml, pcs).
+ * Packaging (cups, lids, straws, 250 ml bottles) is matched automatically by RecipeResolver per variant.
  */
 class SalesInventoryLinkSeeder extends Seeder
 {
-    private const DEMO_DAYS = 7;
+    private const DEMO_DAYS = 14;
 
-    /** product code => [role => item sku] */
+    /** product code => [role => [item sku, quantity_used]] */
     private array $links = [
-        'ESP-AME' => ['espresso' => 'BN-HOUSE'],
-        'ESP-LAT' => ['espresso' => 'BN-HOUSE', 'milk' => 'DY-MILK'],
-        'ESP-CAP' => ['espresso' => 'BN-HOUSE', 'milk' => 'DY-MILK'],
-        'ESP-SPL' => ['espresso' => 'BN-HOUSE', 'milk' => 'DY-MILK', 'sweetener' => 'DY-CON'],
-        'ESP-CMA' => ['espresso' => 'BN-HOUSE', 'milk' => 'DY-MILK', 'sweetener' => 'SY-VAN', 'sauce' => 'SY-CAR'],
-        'ESP-MOC' => ['espresso' => 'BN-HOUSE', 'milk' => 'DY-MILK', 'sauce' => 'SY-CHO'],
-        'ESP-POV' => ['base' => 'BN-APO'],
-        'NCF-MAT' => ['base' => 'PW-MAT', 'milk' => 'DY-MILK'],
-        'NCF-CHO' => ['sauce' => 'SY-CHO', 'milk' => 'DY-MILK'],
-        'NCF-STR' => ['milk' => 'DY-MILK'],
-        'FRP-JAV' => ['base' => 'PW-FRP', 'espresso' => 'BN-HOUSE', 'milk' => 'DY-MILK'],
-        'FRP-CAR' => ['base' => 'PW-FRP', 'espresso' => 'BN-HOUSE', 'milk' => 'DY-MILK', 'sauce' => 'SY-CAR'],
-        'FRP-MAT' => ['base' => 'PW-FRP', 'other' => 'PW-MAT', 'milk' => 'DY-MILK', 'topping' => 'DY-CRM'],
-        'PAS-CRO' => ['base' => 'BK-CRO'],
+        // Espresso (13)
+        'ESP-AME' => ['espresso' => ['BN-HOUSE', 18]],
+        'ESP-LAT' => ['espresso' => ['BN-HOUSE', 18], 'milk' => ['DY-MILK', 180]],
+        'ESP-SPL' => ['espresso' => ['BN-HOUSE', 18], 'milk' => ['DY-MILK', 160], 'sweetener' => ['DY-CON', 30]],
+        'ESP-MOC' => ['espresso' => ['BN-HOUSE', 18], 'milk' => ['DY-MILK', 160], 'sauce' => ['SY-CHO', 30]],
+        'ESP-HNM' => ['espresso' => ['BN-HOUSE', 18], 'milk' => ['DY-MILK', 160], 'sauce' => ['SY-CHO', 25], 'sweetener' => ['SY-HAZ', 20]],
+        'ESP-CAR' => ['espresso' => ['BN-HOUSE', 18], 'milk' => ['DY-MILK', 160], 'sauce' => ['SY-CAR', 25]],
+        'ESP-CIN' => ['espresso' => ['BN-HOUSE', 18], 'milk' => ['DY-MILK', 160], 'sweetener' => ['SY-CIN', 20]],
+        'ESP-COL' => ['espresso' => ['BN-HOUSE', 18], 'milk' => ['DY-OAT', 180], 'sweetener' => ['SY-CIN', 20]],
+        'ESP-SOL' => ['espresso' => ['BN-HOUSE', 18], 'milk' => ['DY-MILK', 160], 'sauce' => ['SY-CHO', 25], 'sweetener' => ['SY-CIN', 15]],
+        'ESP-HOL' => ['espresso' => ['BN-HOUSE', 18], 'milk' => ['DY-OAT', 180], 'sweetener' => ['SY-HON', 20]],
+        'ESP-SCR' => ['espresso' => ['BN-HOUSE', 18], 'milk' => ['DY-MILK', 150], 'topping' => ['DY-CRM', 40]],
+        'ESP-CKL' => ['espresso' => ['BN-HOUSE', 18], 'milk' => ['DY-MILK', 160], 'topping' => ['PW-CKC', 20]],
+        'ESP-ORG' => ['espresso' => ['BN-HOUSE', 18], 'base' => ['SY-ORG', 45]],
+
+        // Cold Brew (6)
+        'CBR-REG' => ['base' => ['BN-CBR', 120]],
+        'CBR-LAT' => ['base' => ['BN-CBR', 100], 'milk' => ['DY-MILK', 140]],
+        'CBR-SPL' => ['base' => ['BN-CBR', 100], 'milk' => ['DY-MILK', 130], 'sweetener' => ['DY-CON', 30]],
+        'CBR-BSP' => ['base' => ['BN-CBR', 120], 'milk' => ['DY-MILK', 150], 'sweetener' => ['DY-CON', 35]],
+        'CBR-ORG' => ['base' => ['BN-CBR', 100], 'sweetener' => ['SY-ORG', 45]],
+        'CBR-LYC' => ['base' => ['BN-CBR', 100], 'sweetener' => ['SY-LYC', 25], 'sauce' => ['SY-APP', 20]],
+
+        // Refreshers (7 — each mapped to its real flavor syrup/puree!)
+        'REF-LYC' => ['base' => ['SY-LYC', 30], 'sweetener' => ['SY-APP', 25]],
+        'REF-STR' => ['base' => ['SY-STR', 50]],
+        'REF-PAS' => ['base' => ['SY-PAS', 50]],
+        'REF-ORG' => ['base' => ['SY-ORG', 50]],
+        'REF-BER' => ['base' => ['SY-BER', 45], 'other' => ['BV-SOD', 200]],
+        'REF-APP' => ['base' => ['SY-APP', 45], 'other' => ['BV-SOD', 200]],
+        'REF-LGF' => ['base' => ['SY-LGF', 45], 'other' => ['BV-SOD', 200]],
+
+        // Matcha Series (5)
+        'MAT-HOT' => ['base' => ['PW-MAT', 5], 'milk' => ['DY-MILK', 180]],
+        'MAT-ICE' => ['base' => ['PW-MAT', 6], 'milk' => ['DY-MILK', 180]],
+        'MAT-OAT' => ['base' => ['PW-MAT', 6], 'milk' => ['DY-OAT', 180]],
+        'MAT-SEA' => ['base' => ['PW-MAT', 6], 'milk' => ['DY-OAT', 160], 'topping' => ['DY-CRM', 40]],
+        'MAT-STR' => ['base' => ['PW-MAT', 6], 'milk' => ['DY-MILK', 150], 'sauce' => ['SY-STR', 35], 'topping' => ['DY-CRM', 30]],
+
+        // Non-Coffee (6 — distinct Milo vs Cookie Crumbs vs Strawberry Puree vs Hojicha)
+        'NCF-CHO' => ['sauce' => ['SY-CHO', 35], 'milk' => ['DY-MILK', 180]],
+        'NCF-MIL' => ['base' => ['PW-MIL', 35], 'milk' => ['DY-MILK', 180]],
+        'NCF-CHC' => ['sauce' => ['SY-CHO', 30], 'milk' => ['DY-MILK', 170], 'topping' => ['PW-CKC', 25]],
+        'NCF-STC' => ['sauce' => ['SY-STR', 45], 'milk' => ['DY-MILK', 150], 'topping' => ['DY-CRM', 35]],
+        'NCF-SCC' => ['sauce' => ['SY-STR', 45], 'milk' => ['DY-MILK', 150], 'topping' => ['PW-CKC', 25]],
+        'NCF-HOJ' => ['base' => ['PW-HOJ', 6], 'milk' => ['DY-MILK', 180]],
     ];
 
-    /** add-on name => [action, role, item sku] */
+    /** add-on name => [action, role, item sku, quantity_used|null] */
     private array $rules = [
-        'Extra espresso shot' => ['add', 'extra shot', 'BN-HOUSE'],
-        'Oat milk' => ['replace', 'milk', 'DY-OAT'],
-        'Almond milk' => ['replace', 'milk', 'DY-ALM'],
-        'Vanilla syrup' => ['add', 'vanilla', 'SY-VAN'],
-        'Caramel drizzle' => ['add', 'caramel', 'SY-CAR'],
-        'Whipped cream' => ['add', 'cream', 'DY-CRM'],
-        'Sea-salt cream foam' => ['add', 'cream', 'DY-CRM'],
+        'Extra espresso shot' => ['add', 'extra shot', 'BN-HOUSE', 18],
+        'Oat milk' => ['replace', 'milk', 'DY-OAT', null],
+        'Almond milk' => ['replace', 'milk', 'DY-ALM', null],
+        'Vanilla syrup' => ['add', 'vanilla', 'SY-VAN', 20],
+        'Caramel drizzle' => ['add', 'caramel', 'SY-CAR', 20],
+        'Whipped cream' => ['add', 'cream', 'DY-CRM', 30],
+        'Sea-salt cream foam' => ['add', 'cream', 'DY-CRM', 35],
     ];
 
     public function run(): void
@@ -65,17 +91,23 @@ class SalesInventoryLinkSeeder extends Seeder
 
         foreach ($this->links as $code => $roles) {
             $product = Product::whereRaw('lower(code) = ?', [strtolower($code)])->first();
-            foreach ($roles as $role => $sku) {
+            foreach ($roles as $role => [$sku, $qty]) {
                 if ($product && isset($items[$sku])) {
-                    ProductIngredient::firstOrCreate(['product_id' => $product->id, 'role' => $role], ['inventory_item_id' => $items[$sku]->id]);
+                    ProductIngredient::updateOrCreate(
+                        ['product_id' => $product->id, 'role' => $role],
+                        ['inventory_item_id' => $items[$sku]->id, 'quantity_used' => $qty]
+                    );
                 }
             }
         }
 
-        foreach ($this->rules as $name => [$action, $role, $sku]) {
+        foreach ($this->rules as $name => [$action, $role, $sku, $qty]) {
             $addon = Addon::where('name', $name)->first();
             if ($addon && isset($items[$sku])) {
-                AddonIngredientRule::firstOrCreate(['addon_id' => $addon->id, 'role' => $role], ['action' => $action, 'inventory_item_id' => $items[$sku]->id]);
+                AddonIngredientRule::updateOrCreate(
+                    ['addon_id' => $addon->id, 'role' => $role],
+                    ['action' => $action, 'inventory_item_id' => $items[$sku]->id, 'quantity_used' => $qty]
+                );
             }
         }
 
@@ -83,30 +115,41 @@ class SalesInventoryLinkSeeder extends Seeder
         $this->demoStockChecks();
     }
 
-    /** Demo orders were created before the links existed: record which items their lines used. */
+    /** Backfill BOM ingredient snapshots on the last 14 days of seeded paid orders. */
     private function backfillOrderItems(): void
     {
         $resolver = new RecipeResolver;
-        $addons = Addon::withTrashed()->with('ingredientRules')->get()->keyBy('id');
+        $addons = Addon::withTrashed()->with('ingredientRules.item')->get()->keyBy('id');
 
         OrderItem::query()
-            ->whereHas('order', fn ($q) => $q->whereNotNull('ready_at')->where('created_at', '>=', today()->subDays(self::DEMO_DAYS)))
+            ->whereHas('order', fn ($q) => $q->where('payment_status', 'paid')->where('created_at', '>=', today()->subDays(self::DEMO_DAYS)))
             ->whereDoesntHave('ingredients')
-            ->with(['product.ingredients', 'addons', 'order:id,created_at'])
+            ->with(['product.ingredients.item', 'variant', 'addons', 'order:id,created_at'])
             ->chunkById(500, function ($lines) use ($resolver, $addons) {
+                $rows = [];
                 foreach ($lines as $line) {
                     if (! $line->product) {
                         continue;
                     }
                     $chosen = $line->addons->map(fn ($a) => $addons[$a->addon_id] ?? null)->filter();
-                    foreach ($resolver->itemsFor($line->product, $chosen) as $itemId) {
-                        $line->ingredients()->create(['inventory_item_id' => $itemId, 'created_at' => $line->order->created_at]);
+                    foreach ($resolver->resolveFor($line->product, $line->variant, $chosen, (int) $line->quantity) as $ing) {
+                        $rows[] = [
+                            'order_item_id' => $line->id,
+                            'inventory_item_id' => $ing['inventory_item_id'],
+                            'quantity_used' => $ing['quantity_used'],
+                            'unit' => $ing['unit'],
+                            'deducted_at' => $line->order->created_at,
+                            'created_at' => $line->order->created_at,
+                        ];
                     }
+                }
+                foreach (array_chunk($rows, 500) as $chunk) {
+                    \Illuminate\Support\Facades\DB::table('order_item_ingredients')->insert($chunk);
                 }
             });
     }
 
-    /** Closed demo shifts of the last week get a stock check where the shelf matched the records. */
+    /** Closed demo shifts of the last 2 weeks get a stock check where the shelf matched the records. */
     private function demoStockChecks(): void
     {
         $service = app(CashShiftService::class);
@@ -116,7 +159,6 @@ class SalesInventoryLinkSeeder extends Seeder
             ->each(function (CashShift $shift) use ($service) {
                 $at = $shift->closed_at->copy()->subMinutes(3);
                 foreach ($service->itemsToCheck($shift) as $item) {
-                    // What the ledger said was in storage at that moment.
                     $balance = (int) (StockMovement::where('inventory_item_id', $item->id)->where('created_at', '<=', $at)
                         ->latest('created_at')->latest('id')->value('balance_after') ?? $item->quantity_on_hand);
                     ShiftStockCheck::create([

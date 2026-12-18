@@ -64,13 +64,13 @@
                 <span class="text-[13px] text-sage-500">{{ now()->format('g:i A') }}</span>
             </div>
             <div class="grid grid-cols-2 gap-3 p-5 pb-3">
-                <a href="{{ route('orders.index') }}" wire:navigate class="rounded-xl bg-warn-50 p-3.5 transition hover:ring-2 hover:ring-warn-600/20">
-                    <p class="text-[13px] font-medium text-warn-700">Being prepared</p>
-                    <p class="font-display text-2xl font-semibold text-warn-700">{{ $live['pending'] }}</p>
+                <a href="{{ route('pos') }}" wire:navigate class="rounded-xl bg-warn-50 p-3.5 transition hover:ring-2 hover:ring-warn-600/20">
+                    <p class="text-[13px] font-medium text-warn-700">In POS queue</p>
+                    <p class="font-display text-2xl font-semibold text-warn-700">{{ $live['in_queue'] }}</p>
                 </a>
-                <a href="{{ route('orders.index') }}" wire:navigate class="rounded-xl bg-info-50 p-3.5 transition hover:ring-2 hover:ring-info-600/20">
-                    <p class="text-[13px] font-medium text-info-600">Ready for pickup</p>
-                    <p class="font-display text-2xl font-semibold text-info-600">{{ $live['ready'] }}</p>
+                <a href="{{ route('orders.index') }}" wire:navigate class="rounded-xl bg-leaf-50 p-3.5 transition hover:ring-2 hover:ring-leaf-600/20">
+                    <p class="text-[13px] font-medium text-leaf-800">Served today</p>
+                    <p class="font-display text-2xl font-semibold text-leaf-800">{{ $live['completed_today'] }}</p>
                 </a>
             </div>
             <div class="mx-5 rounded-xl border border-sage-200 p-3.5">
@@ -159,7 +159,7 @@
         <section class="panel overflow-hidden xl:col-span-3">
             <div class="panel-header">
                 <h2 class="panel-title">Latest orders</h2>
-                <a href="{{ route('orders.index') }}" wire:navigate class="text-sm font-semibold text-leaf-700 hover:underline">Order queue</a>
+                <a href="{{ route('orders.index') }}" wire:navigate class="text-sm font-semibold text-leaf-700 hover:underline">Orders &amp; refunds</a>
             </div>
             <div class="overflow-x-auto">
                 <table class="table">
@@ -181,4 +181,40 @@
             </div>
         </section>
     </div>
+
+    {{-- Raw Ingredient Consumption Analytics (BOM) --}}
+    <section class="panel">
+        <div class="panel-header">
+            <div>
+                <h2 class="panel-title">Top raw ingredients used</h2>
+                <p class="text-[13px] text-sage-500">Aggregated recipe deductions from paid drinks in the selected period, ranked by estimated ingredient cost.</p>
+            </div>
+            <a href="{{ route('inventory.movements') }}" wire:navigate class="text-sm font-semibold text-leaf-700 hover:underline">Recipe deductions log</a>
+        </div>
+        @if ($topIngredients->isEmpty())
+            <div class="p-5 text-sm text-sage-500">No recipe deductions recorded in this period.</div>
+        @else
+            @php $maxIngCost = max(1, (float) $topIngredients->max('est_cost')); @endphp
+            <div class="grid gap-4 p-5 sm:grid-cols-2 lg:grid-cols-4">
+                @foreach ($topIngredients as $ing)
+                    <div class="rounded-xl border border-sage-200/80 bg-sage-50/50 p-3.5">
+                        <div class="flex items-start justify-between gap-2">
+                            <p class="font-semibold leading-snug text-ink">{{ $ing['name'] }}</p>
+                            <span class="shrink-0 text-xs font-semibold tabular text-leaf-800">{{ peso($ing['est_cost']) }}</span>
+                        </div>
+                        <p class="mt-1 text-sm font-semibold tabular text-pine-900">
+                            {{ number_format($ing['used'], $ing['unit'] === 'pcs' ? 0 : 1) }} {{ $ing['unit'] }}
+                            @if ($ing['packs_used'] !== null)
+                                <span class="text-xs font-normal text-sage-500">(~{{ number_format($ing['packs_used'], 1) }} packs)</span>
+                            @endif
+                        </p>
+                        <div class="mt-2 h-1.5 overflow-hidden rounded-full bg-sage-200/80">
+                            <div class="h-full rounded-full bg-crema-600" style="width: {{ min(100, round($ing['est_cost'] / $maxIngCost * 100, 1)) }}%"></div>
+                        </div>
+                        <p class="mt-1.5 text-[11px] text-sage-500">Used in {{ number_format($ing['drink_lines']) }} drink line(s)</p>
+                    </div>
+                @endforeach
+            </div>
+        @endif
+    </section>
 </div>

@@ -4,19 +4,23 @@ namespace App\Livewire\Sales;
 
 use App\Livewire\Concerns\WithToasts;
 use App\Models\Order;
-use App\Models\Payment;
 use App\Models\User;
 use App\Services\AuditLogger;
 use App\Services\OrderService;
 use Illuminate\Support\Facades\RateLimiter;
-use Illuminate\Validation\Rule;
 use Livewire\Attributes\Locked;
 use Livewire\Attributes\Title;
 use Livewire\Attributes\Url;
 use Livewire\Component;
 use Livewire\WithPagination;
 
-#[Title('Order queue')]
+/**
+ * Order History, BOM Deduction Inspector, Receipt Reprint & Manager-PIN Refunds.
+ *
+ * Active drink preparation happens directly inside the embedded FIFO queue on /pos
+ * so HEIM's counter barista never has to switch screens during a rush.
+ */
+#[Title('Orders & refunds')]
 class OrderQueue extends Component
 {
     use WithPagination, WithToasts;
@@ -33,22 +37,14 @@ class OrderQueue extends Component
     // Order details slide-over
     public ?int $viewingId = null;
 
-    // Collect payment
-    public bool $showPayment = false;
-    #[Locked] // set only by the server (open/edit methods), never by the browser
-    public ?int $payingId = null;
-    public string $payMethod = 'cash';
-    public $payTendered = '';
-    public string $payProvider = 'GCash';
-    public string $payReference = '';
-
-    // Refund
+    // Refund (manager PIN + BOM stock disposition)
     public bool $showRefund = false;
-    #[Locked] // set only by the server (open/edit methods), never by the browser
+    #[Locked]
     public ?int $refundingId = null;
     public ?int $refundManagerId = null;
     public string $refundPin = '';
     public string $refundReason = '';
+    public string $refundStockAction = 'wasted'; // wasted | restock
 
     public function mount(): void
     {
@@ -62,81 +58,10 @@ class OrderQueue extends Component
         }
     }
 
-    /* ── Status transitions ─────────────────────────────── */
-
-    public function markReady(OrderService $service, int $id): void
-    {
-        // Never interrupted by inventory: stock is checked once, at the end of the shift.
-        $order = Order::findOrFail($id);
-        $this->attempt(fn () => $service->markReady($order), "Order #{$order->queue_number} is ready — call the customer.");
-    }
-
     public function complete(OrderService $service, int $id): void
     {
         $order = Order::findOrFail($id);
-        if (! $order->isPaid()) {
-            $this->openPayment($id);
-
-            return;
-        }
-        $this->attempt(fn () => $service->complete($order), "Order #{$order->queue_number} completed.");
-    }
-
-    public function cancel(OrderService $service, int $id, string $reason = ''): void
-    {
-        $reason = trim($reason);
-        if ($reason === '') {
-            $this->toast('Enter a reason for cancelling.', 'error');
-
-            return;
-        }
-        $order = Order::findOrFail($id);
-        $this->attempt(fn () => $service->cancel($order, mb_substr($reason, 0, 200)), "Order #{$order->queue_number} cancelled.");
-    }
-
-    /* ── Collect payment for an unpaid order ─────────────── */
-
-    public function openPayment(int $id): void
-    {
-        $this->resetValidation();
-        $this->payingId = $id;
-        $this->payMethod = 'cash';
-        $this->payTendered = '';
-        $this->payProvider = 'GCash';
-        $this->payReference = '';
-        $this->showPayment = true;
-    }
-
-    public function updatedPayMethod(): void
-    {
-        $this->payProvider = Payment::PROVIDERS[$this->payMethod][0] ?? '';
-        $this->resetValidation();
-    }
-
-    public function collectPayment(OrderService $service): void
-    {
-        $order = Order::findOrFail($this->payingId);
-        $this->validate([
-            'payMethod' => ['required', Rule::in(array_keys(Payment::METHODS))],
-            'payTendered' => [Rule::requiredIf($this->payMethod === 'cash'), 'nullable', 'numeric', 'min:'.$order->total_amount, 'max:1000000'],
-            'payReference' => [Rule::requiredIf($this->payMethod !== 'cash'), 'nullable', 'string', 'min:4', 'max:100'],
-        ], [
-            'payTendered.min' => 'Cash received must be at least '.peso($order->total_amount).'.',
-            'payTendered.required' => 'Enter the cash received.',
-            'payReference.required' => 'Enter the transaction reference number.',
-        ]);
-
-        $payment = $this->attempt(fn () => $service->recordPayment($order, [
-            'method' => $this->payMethod,
-            'amount_tendered' => $this->payMethod === 'cash' ? (float) $this->payTendered : null,
-            'provider' => $this->payMethod === 'cash' ? null : $this->payProvider,
-            'reference_number' => $this->payMethod === 'cash' ? null : trim($this->payReference),
-        ]));
-
-        if ($payment) {
-            $this->showPayment = false;
-            $change = (float) $payment->change_amount;
-            $this->toast("Payment recorded for #{$order->queue_number}.".($change > 0 ? ' Give change of '.peso($change).'.' : ''));
+        if ($this->attempt(fn () => $service->complete($order), "Order #{$order->queue_number} marked served.")) {
             $this->dispatch('shift-changed');
         }
     }
@@ -146,10 +71,17 @@ class OrderQueue extends Component
     public function openRefund(int $id): void
     {
         $this->resetValidation();
+        $order = Order::findOrFail($id);
+        if (! $order->canRefund()) {
+            $this->toast('This order cannot be refunded.', 'error');
+
+            return;
+        }
         $this->refundingId = $id;
         $this->refundManagerId = auth()->user()->isManager() ? auth()->id() : User::active()->where('role', 'manager')->value('id');
         $this->refundPin = '';
         $this->refundReason = '';
+        $this->refundStockAction = in_array($order->status, [Order::STATUS_PENDING, Order::STATUS_READY], true) ? 'restock' : 'wasted';
         $this->showRefund = true;
     }
 
@@ -159,12 +91,11 @@ class OrderQueue extends Component
             'refundManagerId' => ['required', 'integer'],
             'refundPin' => ['required', 'digits_between:4,6'],
             'refundReason' => ['required', 'string', 'min:5', 'max:200'],
+            'refundStockAction' => ['required', 'in:wasted,restock'],
         ], [], ['refundManagerId' => 'manager', 'refundPin' => 'PIN', 'refundReason' => 'reason']);
 
         $manager = User::active()->where('role', 'manager')->find($this->refundManagerId);
 
-        // Throttle PIN guessing per MANAGER (not per session — logging out and in must not reset it):
-        // 5 wrong PINs lock that manager's refund approval for 5 minutes.
         $key = 'refund-pin:manager:'.(int) $this->refundManagerId;
         if (RateLimiter::tooManyAttempts($key, 5)) {
             $this->addError('refundPin', 'Too many wrong PINs. Try again in a few minutes.');
@@ -181,12 +112,18 @@ class OrderQueue extends Component
         RateLimiter::clear($key);
 
         $order = Order::with('payment')->findOrFail($this->refundingId);
-        $refund = $this->attempt(fn () => $service->refund($order, trim($this->refundReason), $manager));
+        $canRestock = in_array($order->status, [Order::STATUS_PENDING, Order::STATUS_READY], true);
+        $restock = $canRestock && $this->refundStockAction === 'restock';
+        $refund = $this->attempt(fn () => $service->refund($order, trim($this->refundReason), $manager, $restock));
         if ($refund) {
             $this->showRefund = false;
-            $how = $refund->method === 'cash' ? 'Return '.peso($refund->amount).' in cash to the customer.' : 'Reverse the '.ucfirst($refund->method).' payment of '.peso($refund->amount).' on the terminal/app.';
-            $this->toast("Order #{$order->queue_number} refunded. {$how}");
+            $how = $refund->method === 'cash'
+                ? 'Return '.peso($refund->amount).' in cash to the customer.'
+                : 'Reverse the '.$order->payment?->methodLabel().' payment of '.peso($refund->amount).' on the shop account.';
+            $stockMsg = $restock ? ' Ingredients returned to bar stock.' : '';
+            $this->toast("Order #{$order->queue_number} refunded. {$how}{$stockMsg}");
             $this->dispatch('shift-changed');
+            $this->dispatch('stock-changed');
         }
     }
 
@@ -200,9 +137,15 @@ class OrderQueue extends Component
         $this->date = clean_date($this->date) ?? today()->toDateString();
         $this->status = array_key_exists($this->status, Order::STATUSES) ? $this->status : '';
 
-        $queue = Order::with(['items.addons', 'payment'])
-            ->activeQueue()->orderBy('created_at')->get()
-            ->groupBy('status');
+        $dayBase = Order::query()->whereDate('created_at', $this->date);
+        $dayStats = [
+            'paid_count' => (clone $dayBase)->where('payment_status', 'paid')->count(),
+            'net_sales' => (float) (clone $dayBase)->where('payment_status', 'paid')->sum('total_amount'),
+            'in_queue' => Order::activeQueue()->count(),
+            'completed' => (clone $dayBase)->where('status', Order::STATUS_COMPLETED)->count(),
+            'refunded_count' => (clone $dayBase)->where('status', Order::STATUS_REFUNDED)->count(),
+            'refunded_total' => (float) (clone $dayBase)->where('status', Order::STATUS_REFUNDED)->sum('total_amount'),
+        ];
 
         $history = Order::with(['cashier', 'payment'])
             ->when($this->date, fn ($q) => $q->whereDate('created_at', $this->date))
@@ -213,14 +156,35 @@ class OrderQueue extends Component
                     ->orWhereRaw('lower(customer_name) like ?', [$s])
                     ->orWhereRaw('CAST(queue_number AS TEXT) like ?', [trim($this->search, '#').'%']));
             })
-            ->latest()->paginate(12);
+            ->latest()->paginate(15);
+
+        $viewing = $this->viewingId
+            ? Order::with(['items.addons', 'items.ingredients.item', 'payment.receiver', 'cashier', 'refund.approver', 'refund.processor'])->find($this->viewingId)
+            : null;
+
+        $viewingBom = collect();
+        if ($viewing) {
+            $viewingBom = $viewing->items->flatMap->ingredients
+                ->groupBy('inventory_item_id')
+                ->map(function ($rows) {
+                    $first = $rows->first();
+                    $qty = round((float) $rows->sum('quantity_used'), 2);
+                    $unit = $first->unit ?: ($first->item?->base_unit ?? '');
+
+                    return [
+                        'name' => $first->item?->name ?? 'Ingredient',
+                        'qty' => fmod($qty, 1.0) == 0.0 ? number_format($qty, 0) : number_format($qty, 2),
+                        'unit' => $unit,
+                        'restored' => $rows->every(fn ($r) => $r->deducted_at === null),
+                    ];
+                })->values();
+        }
 
         return view('livewire.sales.order-queue', [
-            'pending' => $queue->get('pending', collect()),
-            'ready' => $queue->get('ready', collect()),
+            'dayStats' => $dayStats,
             'history' => $history,
-            'viewing' => $this->viewingId ? Order::with(['items.addons', 'payment.receiver', 'cashier', 'refund.approver', 'refund.processor'])->find($this->viewingId) : null,
-            'paying' => $this->payingId ? Order::find($this->payingId) : null,
+            'viewing' => $viewing,
+            'viewingBom' => $viewingBom,
             'refunding' => $this->refundingId ? Order::with('payment')->find($this->refundingId) : null,
             'managers' => User::active()->where('role', 'manager')->orderBy('name')->pluck('name', 'id'),
         ]);

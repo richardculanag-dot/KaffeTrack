@@ -20,7 +20,33 @@ use Illuminate\Support\Facades\DB;
  */
 class CashShiftService
 {
-    public const DENOMINATIONS = [1000, 500, 200, 100, 50, 20, 10, 5, 1];
+    /** Denomination key => peso value (includes Philippine centavo coins for exact VAT-exempt reconciliation). */
+    public const DENOMINATIONS = [
+        '1000' => 1000.0,
+        '500' => 500.0,
+        '200' => 200.0,
+        '100' => 100.0,
+        '50' => 50.0,
+        '20' => 20.0,
+        '10' => 10.0,
+        '5' => 5.0,
+        '1' => 1.0,
+        '25c' => 0.25,
+        '10c' => 0.10,
+        '5c' => 0.05,
+        '1c' => 0.01,
+    ];
+
+    public static function denominationLabel(string|int|float $key): string
+    {
+        $k = (string) $key;
+        if (str_ends_with($k, 'c')) {
+            return '₱'.number_format((float) (self::DENOMINATIONS[$k] ?? 0), 2).' ('.rtrim($k, 'c').'¢)';
+        }
+        $val = (float) (self::DENOMINATIONS[$k] ?? $k);
+
+        return $val < 1 ? '₱'.number_format($val, 2) : '₱'.number_format($val, 0);
+    }
 
     public function open(float $openingCash, ?string $notes = null, ?User $by = null, ?Carbon $at = null): CashShift
     {
@@ -100,9 +126,9 @@ class CashShiftService
             ->join('order_items', 'order_items.id', '=', 'order_item_ingredients.order_item_id')
             ->join('orders', 'orders.id', '=', 'order_items.order_id')
             ->where('orders.cash_shift_id', $shift->id)
-            ->whereNotNull('orders.ready_at')
+            ->whereNotNull('order_item_ingredients.deducted_at')
             ->groupBy('order_item_ingredients.inventory_item_id')
-            ->selectRaw('order_item_ingredients.inventory_item_id as item_id, MAX(orders.ready_at) as last_made')
+            ->selectRaw('order_item_ingredients.inventory_item_id as item_id, MAX(COALESCE(orders.completed_at, orders.ready_at, order_item_ingredients.deducted_at)) as last_made')
             ->pluck('last_made', 'item_id');
 
         $lastChecked = ShiftStockCheck::where('cash_shift_id', $shift->id)
@@ -144,8 +170,10 @@ class CashShiftService
                 if ($line === null || ! isset($line['counted'])) {
                     throw new BusinessRuleException("Count {$item->name} before saving the stock check.");
                 }
+                $countedOpen = isset($line['counted_open']) && $line['counted_open'] !== '' && $line['counted_open'] !== null
+                    ? (float) $line['counted_open'] : null;
                 $results->push($inventory->recordShiftCheck($shift, $item, (int) $line['counted'], (int) ($line['wasted'] ?? 0),
-                    $line['open_finished'] ?? null, $line['note'] ?? null, $by, $at));
+                    $line['open_finished'] ?? null, $line['note'] ?? null, $by, $at, $countedOpen));
             }
 
             return $results;
@@ -167,7 +195,7 @@ class CashShiftService
 
         $pending = Order::where('cash_shift_id', $shift->id)->activeQueue()->count();
         if ($pending > 0) {
-            throw new BusinessRuleException("There are still {$pending} pending/ready order(s). Complete or cancel them before closing the shift.");
+            throw new BusinessRuleException("There are still {$pending} unserved order(s) in the POS queue. Mark them Done / Served before closing the shift.");
         }
 
         $unchecked = $this->itemsToCheck($shift);
@@ -177,11 +205,11 @@ class CashShiftService
 
         $clean = [];
         $counted = 0.0;
-        foreach (self::DENOMINATIONS as $d) {
-            $n = max(0, (int) ($denominations[$d] ?? $denominations[(string) $d] ?? 0));
+        foreach (self::DENOMINATIONS as $key => $value) {
+            $n = max(0, (int) ($denominations[$key] ?? $denominations[(string) $value] ?? 0));
             if ($n > 0) {
-                $clean[(string) $d] = $n;
-                $counted += $d * $n;
+                $clean[(string) $key] = $n;
+                $counted = round($counted + ($value * $n), 2);
             }
         }
 

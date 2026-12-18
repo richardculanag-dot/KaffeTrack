@@ -1,5 +1,5 @@
 <div class="space-y-6">
-    <x-page-header description="Drinks and food sold at the POS. Prices are set per size. Turn a product off to hide it from the POS when it's sold out.">
+    <x-page-header description="HEIM Café drinks sold at the POS, with configurable BOM raw-ingredient quantities (g, ml, pcs) and live ingredient cost estimates. Turn a drink off to hide it from the POS.">
         <x-slot:actions>
             <a href="{{ route('products.options') }}" wire:navigate class="btn-secondary"><x-icon name="layers" class="size-4" /> Categories & add-ons</a>
             <button type="button" class="btn-primary" wire:click="create"><x-icon name="plus" class="size-4" /> Add product</button>
@@ -40,7 +40,18 @@
                                         <p class="font-semibold">{{ $product->name }}</p>
                                         <p class="text-xs text-sage-500">{{ $product->code ?: 'No code' }}{{ $product->addons_count ? ' · '.$product->addons_count.' add-on(s)' : '' }}</p>
                                         @if ($product->ingredients->isNotEmpty())
-                                            <p class="text-xs text-sage-500">Uses {{ $product->ingredients->map(fn ($i) => $i->item->name)->join(', ') }}</p>
+                                            <p class="text-xs text-sage-500">
+                                                BOM: {{ $product->ingredients->map(function ($i) {
+                                                    $q = (float) $i->quantity_used;
+                                                    $qf = fmod($q, 1.0) == 0.0 ? number_format($q, 0) : number_format($q, 2);
+                                                    return $qf.($i->item?->base_unit ? ' '.$i->item->base_unit : '').' '.$i->item?->name;
+                                                })->join(' · ') }}
+                                            </p>
+                                        @endif
+                                        @if (isset($cogs[$product->id]) && $cogs[$product->id]['cost'] > 0)
+                                            <p class="mt-0.5 text-[11px] font-medium text-leaf-700">
+                                                Est. BOM cost {{ peso($cogs[$product->id]['cost']) }}@if ($cogs[$product->id]['margin'] !== null) · {{ $cogs[$product->id]['margin'] }}% gross margin @endif
+                                            </p>
                                         @endif
                                     </div>
                                 </div>
@@ -73,7 +84,7 @@
                         </tr>
                     @empty
                         <tr><td colspan="6">
-                            <x-empty-state icon="coffee" title="{{ $search || $category || $availability !== '' ? 'No products match these filters' : 'Your menu is empty' }}" description="Add drinks and food with their sizes and prices.">
+                            <x-empty-state icon="coffee" title="{{ $search || $category || $availability !== '' ? 'No drinks match these filters' : 'Your drink menu is empty' }}" description="Add HEIM drinks with their cup sizes, prices, and BOM recipes.">
                                 <button type="button" class="btn-primary" wire:click="create"><x-icon name="plus" class="size-4" /> Add product</button>
                             </x-empty-state>
                         </td></tr>
@@ -117,23 +128,25 @@
                 </fieldset>
 
                 <fieldset>
-                    <legend class="field-label">Uses from inventory <span class="font-normal text-sage-400">(optional)</span></legend>
-                    <p class="mb-2 text-xs text-sage-500">Which items this drink is made from — no amounts. Items used by a shift's sales are listed in the end-of-shift stock check at the cash drawer.</p>
+                    <legend class="field-label">Recipe / raw ingredients <span class="font-normal text-sage-400">(BOM per drink)</span></legend>
+                    <p class="mb-2 text-xs text-sage-500">Raw ingredients and standard estimated quantities deducted per paid drink (16 oz non-coffee scales liquids by 1.25×; cups &amp; straws are matched automatically).</p>
                     <datalist id="ingredient-roles">
                         @foreach (\App\Models\ProductIngredient::ROLES as $role)<option value="{{ $role }}"></option>@endforeach
                     </datalist>
+                    @php $unitsById = $inventoryItems->pluck('base_unit', 'id'); @endphp
                     <div class="space-y-2">
                         @foreach ($ingredients as $i => $row)
                             <div wire:key="ing-{{ $i }}" class="flex items-start gap-2">
-                                <x-input name="ingredients.{{ $i }}.role" wire:model.blur="ingredients.{{ $i }}.role" list="ingredient-roles" placeholder="Role, e.g. milk" aria-label="Role" class="w-32" />
-                                <x-select name="ingredients.{{ $i }}.inventory_item_id" wire:model="ingredients.{{ $i }}.inventory_item_id" :options="$inventoryItems->mapWithKeys(fn ($it) => [$it->id => $it->name.' — '.$it->unit])" placeholder="Choose an item" aria-label="Inventory item" class="flex-1" />
+                                <x-input name="ingredients.{{ $i }}.role" wire:model.blur="ingredients.{{ $i }}.role" list="ingredient-roles" placeholder="Role, e.g. milk" aria-label="Role" class="w-28" />
+                                <x-select name="ingredients.{{ $i }}.inventory_item_id" wire:model.live="ingredients.{{ $i }}.inventory_item_id" :options="$inventoryItems->mapWithKeys(fn ($it) => [$it->id => $it->name.' — '.$it->unit])" placeholder="Choose an item" aria-label="Inventory item" class="flex-1" />
+                                <x-input name="ingredients.{{ $i }}.quantity_used" type="number" step="0.01" min="0.01" wire:model.blur="ingredients.{{ $i }}.quantity_used" :suffix="$unitsById[$row['inventory_item_id'] ?? ''] ?? ''" placeholder="Qty" aria-label="Amount per drink" class="w-28" />
                                 <button type="button" class="btn-icon mt-1 hover:text-danger-700" wire:click="removeIngredient({{ $i }})" aria-label="Remove item"><x-icon name="trash" class="size-4" /></button>
                             </div>
                         @endforeach
                     </div>
                     <div class="mt-2 flex items-center justify-between">
-                        <button type="button" class="btn-ghost btn-sm" wire:click="addIngredient"><x-icon name="plus" class="size-4" /> Add an item</button>
-                        @if ($ingredients)<p class="text-xs text-sage-500">The role lets an add-on swap the item (e.g. Oat milk replaces milk).</p>@endif
+                        <button type="button" class="btn-ghost btn-sm" wire:click="addIngredient"><x-icon name="plus" class="size-4" /> Add ingredient</button>
+                        @if ($ingredients)<p class="text-xs text-sage-500">The role lets an add-on swap the ingredient (e.g. Oat milk replaces milk).</p>@endif
                     </div>
                 </fieldset>
             </div>

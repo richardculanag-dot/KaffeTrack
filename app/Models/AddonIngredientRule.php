@@ -15,7 +15,12 @@ class AddonIngredientRule extends Model
 {
     public const ACTIONS = ['replace' => 'Replaces', 'add' => 'Adds'];
 
-    protected $fillable = ['addon_id', 'action', 'role', 'inventory_item_id'];
+    protected $fillable = ['addon_id', 'action', 'role', 'inventory_item_id', 'quantity_used'];
+
+    protected function casts(): array
+    {
+        return ['quantity_used' => 'decimal:2'];
+    }
 
     public function addon(): BelongsTo
     {

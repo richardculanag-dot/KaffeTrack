@@ -1,7 +1,7 @@
 @props(['status'])
 @php
     [$class, $label] = match ($status) {
-        'pending' => ['badge-amber', 'Pending'],
+        'pending' => ['badge-amber', 'In queue'],
         'ready' => ['badge-blue', 'Ready'],
         'completed' => ['badge-green', 'Completed'],
         'cancelled' => ['badge-gray', 'Cancelled'],
@@ -15,6 +15,7 @@
         'discarded' => ['badge-red', 'Discarded'],
         'ok' => ['badge-green', 'In stock'],
         'low' => ['badge-amber', 'Low stock'],
+        'last_pack' => ['badge-amber', 'Last pack open'],
         'out' => ['badge-red', 'Out of stock'],
         'active' => ['badge-green', 'Active'],
         'inactive' => ['badge-gray', 'Inactive'],

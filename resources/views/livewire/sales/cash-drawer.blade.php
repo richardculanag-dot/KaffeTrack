@@ -16,7 +16,7 @@
                     <h3 class="font-display text-lg font-semibold">How the drawer works</h3>
                     <ol class="mt-3 space-y-3 text-sm text-sage-700">
                         <li class="flex gap-3"><span class="grid size-6 shrink-0 place-items-center rounded-full bg-sage-100 text-xs font-bold">1</span> Open the drawer with the starting cash before the first order.</li>
-                        <li class="flex gap-3"><span class="grid size-6 shrink-0 place-items-center rounded-full bg-sage-100 text-xs font-bold">2</span> Cash sales and cash refunds update the expected amount automatically. Card and online payments never touch the drawer.</li>
+                        <li class="flex gap-3"><span class="grid size-6 shrink-0 place-items-center rounded-full bg-sage-100 text-xs font-bold">2</span> Cash sales and cash refunds update the expected amount automatically. E-wallet and bank transfer payments never touch the physical drawer.</li>
                         <li class="flex gap-3"><span class="grid size-6 shrink-0 place-items-center rounded-full bg-sage-100 text-xs font-bold">3</span> Record petty cash (e.g. buying ice) as <em>cash out</em> so the count still balances.</li>
                         <li class="flex gap-3"><span class="grid size-6 shrink-0 place-items-center rounded-full bg-sage-100 text-xs font-bold">4</span> At closing, first count the sealed stock the shift's sales used (anything not stocked out during the rush is recorded from this count), then count each denomination. KaffeTrack adds it up and shows whether the drawer is over or short.</li>
                     </ol>
@@ -40,7 +40,7 @@
                         ['Cash refunds', $summary['cash_refunds'], '−'],
                         ['Cash in', $summary['cash_in'], '+'],
                         ['Cash out', $summary['cash_out'], '−'],
-                        ['Card & online sales', $summary['card_sales'] + $summary['online_sales'], 'not in drawer'],
+                        ['E-wallet & bank sales', $summary['non_cash_sales'], 'not in drawer'],
                     ] as [$label, $value, $sign])
                         <div class="bg-white px-5 py-4">
                             <p class="text-[13px] text-sage-500">{{ $label }} @if ($sign === 'not in drawer')<span class="text-sage-400">(not in drawer)</span>@endif</p>
@@ -74,8 +74,8 @@
                 @endif
                 @if ($activeOrders)
                     <div class="mx-5 mb-5 flex items-center gap-2 rounded-xl bg-warn-50 px-4 py-3 text-sm text-warn-700">
-                        <x-icon name="alert" class="size-4" /> {{ $activeOrders }} order(s) are still pending or ready. They must be completed or cancelled before closing.
-                        <a href="{{ route('orders.index') }}" wire:navigate class="ml-auto font-semibold underline">Order queue</a>
+                        <x-icon name="alert" class="size-4" /> {{ $activeOrders }} order(s) are still unserved in the POS active queue. Mark them Done / Serve before closing.
+                        <a href="{{ route('pos') }}" wire:navigate class="ml-auto font-semibold underline">Go to POS</a>
                     </div>
                 @endif
             </section>
@@ -165,7 +165,11 @@
                         <div class="grid items-start gap-3 sm:grid-cols-[1fr_9rem_15rem]">
                             <div>
                                 <p class="font-semibold">{{ $item->name }}@if (in_array($item->id, $extraCheckIds)) <span class="badge-gray ml-1">Added</span>@endif</p>
-                                <p class="text-xs text-sage-500">per {{ $item->unit }}@if ($item->currentUsage) · open since {{ $item->currentUsage->opened_at->format('M j, g:i A') }}@endif</p>
+                                <p class="text-xs text-sage-500">
+                                    @if ($item->hasPackMeasure()){{ number_format((float) $item->pack_size, 0) }} {{ $item->base_unit }} {{ $item->unit }}@else per {{ $item->unit }}@endif
+                                    @if (isset($openingSealed[$item->id])) · started shift with {{ $openingSealed[$item->id] }} sealed @endif
+                                    @if ($item->currentUsage) · open since {{ $item->currentUsage->opened_at->format('M j, g:i A') }}@endif
+                                </p>
                                 <div class="mt-1 flex flex-wrap gap-x-4 gap-y-1">
                                     <button type="button" class="text-xs font-semibold text-leaf-700 hover:underline" @click="more = !more" x-text="more ? 'Hide' : 'Some were thrown away?'"></button>
                                     @if (in_array($item->id, $extraCheckIds))
@@ -180,11 +184,18 @@
                                 <div class="grid grid-cols-2 gap-1 rounded-xl bg-sage-100 p-1" role="radiogroup" aria-label="Open {{ $item->name }} at the bar">
                                     @foreach (['yes' => 'Still has some', 'no' => 'Empty / none'] as $val => $text)
                                         <label class="cursor-pointer">
-                                            <input type="radio" class="peer sr-only" value="{{ $val }}" wire:model="check.{{ $item->id }}.open_left">
+                                            <input type="radio" class="peer sr-only" value="{{ $val }}" wire:model.live="check.{{ $item->id }}.open_left">
                                             <span class="block rounded-lg px-2 py-1.5 text-center text-sm font-semibold text-sage-600 transition peer-checked:bg-white peer-checked:text-ink peer-checked:shadow-sm peer-focus-visible:ring-2 peer-focus-visible:ring-leaf-500">{{ $text }}</span>
                                         </label>
                                     @endforeach
                                 </div>
+                                @if (($check[$item->id]['open_left'] ?? '') === 'yes' && $item->hasPackMeasure())
+                                    <div class="mt-2">
+                                        <x-input name="check.{{ $item->id }}.counted_open" type="number" min="0" max="{{ (float) $item->pack_size }}" step="0.01"
+                                                 wire:model="check.{{ $item->id }}.counted_open" :suffix="$item->base_unit"
+                                                 placeholder="0–{{ number_format((float) $item->pack_size, 0) }} {{ $item->base_unit }} left" aria-label="Measured {{ $item->name }} remaining at bar" />
+                                    </div>
+                                @endif
                                 @error('check.'.$item->id.'.open_left')<p class="field-message">{{ $message }}</p>@enderror
                             </div>
                         </div>
@@ -223,8 +234,17 @@
                                     if ($expired > 0) { $parts[] = $expired.' from an expired batch — recorded as expired (written off)'; }
                                     if ($wasted > 0) { $parts[] = $wasted.' thrown away'; }
                                     if ($counted > $item->quantity_on_hand) { $parts[] = 'more than recorded — check for a delivery not entered; stock unchanged'; }
+                                    $countedOpen = ($check[$item->id]['open_left'] ?? '') === 'yes' && filled($check[$item->id]['counted_open'] ?? null) ? (float) $check[$item->id]['counted_open'] : null;
+                                    $expectedOpen = $item->currentUsage?->remaining_amount !== null ? (float) $item->currentUsage->remaining_amount : null;
                                     if ($empty && ($item->currentUsage || $opened > 0)) { $parts[] = 'open '.$item->unit.' marked finished'; }
-                                    elseif (! $empty && ($item->currentUsage || $opened > 0)) { $parts[] = 'open '.$item->unit.' stays open'; }
+                                    elseif (! $empty && ($item->currentUsage || $opened > 0)) {
+                                        $barMsg = 'open '.$item->unit.' stays open';
+                                        if ($countedOpen !== null && $expectedOpen !== null) {
+                                            $ov = round($countedOpen - $expectedOpen, 2);
+                                            $barMsg .= ' (measured '.$countedOpen.' '.$item->base_unit.', BOM expected '.$expectedOpen.' '.$item->base_unit.($ov != 0 ? ', '.($ov > 0 ? '+' : '').$ov.' '.$item->base_unit : '').')';
+                                        }
+                                        $parts[] = $barMsg;
+                                    }
                                     // Staff say one is open, but none was ever taken out of storage and none is missing now.
                                     $contradiction = ! $empty && ! $item->currentUsage && $opened === 0 && $counted <= $item->quantity_on_hand;
                                 @endphp
@@ -248,11 +268,11 @@
             @php $expected = $summary['expected_cash']; $variance = round($this->counted - $expected, 2); @endphp
             <form id="close-form" wire:submit="close" class="space-y-5">
                 <div class="grid grid-cols-3 gap-3 sm:grid-cols-5">
-                    @foreach (\App\Services\CashShiftService::DENOMINATIONS as $d)
+                    @foreach (\App\Services\CashShiftService::DENOMINATIONS as $key => $val)
                         <div>
-                            <label for="count_{{ $d }}" class="mb-1 block text-[13px] font-semibold text-sage-600">₱{{ number_format($d) }}</label>
-                            <input id="count_{{ $d }}" type="number" min="0" step="1" inputmode="numeric" placeholder="0"
-                                   wire:model.live.debounce.250ms="counts.{{ $d }}" class="field px-3 py-2 text-center tabular @error('counts.'.$d) field-error @enderror">
+                            <label for="count_{{ $key }}" class="mb-1 block text-[13px] font-semibold text-sage-600">{{ \App\Services\CashShiftService::denominationLabel($key) }}</label>
+                            <input id="count_{{ $key }}" type="number" min="0" step="1" inputmode="numeric" placeholder="0"
+                                   wire:model.live.debounce.250ms="counts.{{ $key }}" class="field px-3 py-2 text-center tabular @error('counts.'.$key) field-error @enderror">
                         </div>
                     @endforeach
                 </div>
@@ -260,9 +280,8 @@
                 <div class="grid gap-3 sm:grid-cols-3">
                     <div class="rounded-xl bg-sage-100 px-4 py-3"><p class="text-[13px] text-sage-600">Expected</p><p class="font-display text-xl font-semibold tabular">{{ peso($expected) }}</p></div>
                     <div class="rounded-xl bg-sage-100 px-4 py-3"><p class="text-[13px] text-sage-600">Counted</p><p class="font-display text-xl font-semibold tabular">{{ peso($this->counted) }}</p></div>
-                    @php $centavos = $variance != 0 && abs($variance) < 1; @endphp
-                    <div class="rounded-xl px-4 py-3 {{ $variance == 0 || $centavos ? 'bg-leaf-50 text-leaf-800' : ($variance > 0 ? 'bg-info-50 text-info-600' : 'bg-danger-50 text-danger-700') }}" aria-live="polite">
-                        <p class="text-[13px]">{{ $variance == 0 ? 'Balanced' : ($centavos ? ($variance > 0 ? 'Over' : 'Short').' by centavos only' : ($variance > 0 ? 'Over' : 'Short')) }}</p>
+                    <div class="rounded-xl px-4 py-3 {{ abs($variance) < 0.01 ? 'bg-leaf-50 text-leaf-800' : ($variance > 0 ? 'bg-info-50 text-info-600' : 'bg-danger-50 text-danger-700') }}" aria-live="polite">
+                        <p class="text-[13px]">{{ abs($variance) < 0.01 ? 'Balanced' : ($variance > 0 ? 'Over' : 'Short') }}</p>
                         <p class="font-display text-xl font-semibold tabular">{{ peso(abs($variance)) }}</p>
                     </div>
                 </div>
@@ -274,8 +293,8 @@
                     </div>
                 @endif
 
-                <x-textarea label="Notes" name="closeNotes" rows="2" wire:model="closeNotes" :optional="abs($variance) < 1" :required="abs($variance) >= 1"
-                            :help="abs($variance) >= 1 ? 'Required: explain why the drawer is over or short.' : ($variance != 0 ? 'Under ₱1 (centavos from discounted totals) — no explanation needed.' : null)" placeholder="Anything the manager should know" />
+                <x-textarea label="Notes" name="closeNotes" rows="2" wire:model="closeNotes" :optional="abs($variance) < 0.01" :required="abs($variance) >= 0.01"
+                            :help="abs($variance) >= 0.01 ? 'Required: explain why the drawer is over or short.' : null" placeholder="Anything the manager should know" />
             </form>
         @endif
         <x-slot:footer>
@@ -306,8 +325,8 @@
                 <div class="flex justify-between"><dt class="text-sage-600">Closed</dt><dd>{{ $viewing->closed_at ? $viewing->closer?->name.', '.$viewing->closed_at->format('g:i A') : 'Still open' }}</dd></div>
                 <div class="flex justify-between"><dt class="text-sage-600">Starting cash</dt><dd class="tabular">{{ peso($sum['opening_cash']) }}</dd></div>
                 <div class="flex justify-between"><dt class="text-sage-600">Cash sales</dt><dd class="tabular">{{ peso($sum['cash_sales']) }}</dd></div>
-                <div class="flex justify-between"><dt class="text-sage-600">Card sales</dt><dd class="tabular">{{ peso($sum['card_sales']) }}</dd></div>
-                <div class="flex justify-between"><dt class="text-sage-600">Online sales</dt><dd class="tabular">{{ peso($sum['online_sales']) }}</dd></div>
+                <div class="flex justify-between"><dt class="text-sage-600">E-wallet sales</dt><dd class="tabular">{{ peso($sum['ewallet_sales']) }}</dd></div>
+                <div class="flex justify-between"><dt class="text-sage-600">Bank transfer sales</dt><dd class="tabular">{{ peso($sum['bank_transfer_sales']) }}</dd></div>
                 <div class="flex justify-between"><dt class="text-sage-600">Cash refunds</dt><dd class="tabular">{{ peso($sum['cash_refunds']) }}</dd></div>
                 <div class="flex justify-between"><dt class="text-sage-600">Cash in / out</dt><dd class="tabular">{{ peso($sum['cash_in']) }} / {{ peso($sum['cash_out']) }}</dd></div>
                 <div class="flex justify-between font-semibold"><dt>Expected</dt><dd class="tabular">{{ peso($viewing->status === 'open' ? $sum['expected_cash'] : $viewing->expected_cash) }}</dd></div>
@@ -317,7 +336,7 @@
                 <h3 class="mb-2 mt-5 text-sm font-semibold text-sage-600">Denomination count</h3>
                 <div class="flex flex-wrap gap-2">
                     @foreach ($viewing->denominations as $d => $n)
-                        <span class="badge-gray tabular">₱{{ number_format($d) }} × {{ $n }}</span>
+                        <span class="badge-gray tabular">{{ \App\Services\CashShiftService::denominationLabel($d) }} × {{ $n }}</span>
                     @endforeach
                 </div>
             @endif

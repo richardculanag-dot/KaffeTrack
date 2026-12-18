@@ -43,7 +43,7 @@ class CashDrawer extends Component
 
     private function resetCounts(): void
     {
-        $this->counts = collect(CashShiftService::DENOMINATIONS)->mapWithKeys(fn ($d) => [(string) $d => ''])->all();
+        $this->counts = collect(array_keys(CashShiftService::DENOMINATIONS))->mapWithKeys(fn ($k) => [(string) $k => ''])->all();
     }
 
     public function open(CashShiftService $service): void
@@ -134,9 +134,11 @@ class CashDrawer extends Component
 
         $rules = [];
         foreach ($items as $item) {
+            $maxOpen = $item->hasPackMeasure() ? (float) $item->pack_size : 100000;
             $rules["check.{$item->id}.counted"] = ['required', 'integer', 'min:0', 'max:100000'];
             $rules["check.{$item->id}.wasted"] = ['nullable', 'integer', 'min:0', 'max:100000'];
             $rules["check.{$item->id}.open_left"] = ['required', 'in:yes,no'];
+            $rules["check.{$item->id}.counted_open"] = ['nullable', 'numeric', 'min:0', 'max:'.$maxOpen];
             $rules["check.{$item->id}.note"] = ['nullable', 'string', 'max:200'];
         }
         $this->validate($rules, [
@@ -172,6 +174,7 @@ class CashDrawer extends Component
             'counted' => (int) ($l['counted'] ?? 0),
             'wasted' => (int) ($l['wasted'] ?? 0),
             'open_finished' => ($l['open_left'] ?? '') === 'no',
+            'counted_open' => ($l['open_left'] ?? '') === 'yes' && filled($l['counted_open'] ?? null) ? (float) $l['counted_open'] : null,
             'note' => filled($l['note'] ?? null) ? trim($l['note']) : null,
         ])->all();
 
@@ -193,7 +196,12 @@ class CashDrawer extends Component
 
     public function getCountedProperty(): float
     {
-        return collect($this->counts)->reduce(fn ($sum, $n, $d) => $sum + ((int) $d * max(0, (int) $n)), 0);
+        $sum = 0.0;
+        foreach (CashShiftService::DENOMINATIONS as $key => $value) {
+            $sum += $value * max(0, (int) ($this->counts[$key] ?? 0));
+        }
+
+        return round($sum, 2);
     }
 
     public function close(CashShiftService $service): void
@@ -211,10 +219,9 @@ class CashDrawer extends Component
         ], ['counts.*.integer' => 'Use whole numbers.', 'counts.*.min' => 'Cannot be negative.']);
 
         $variance = round($this->counted - $shift->computeExpectedCash(), 2);
-        // Accountability: any over/short must be explained before the drawer can be closed.
-        // Under ₱1 is centavo change (e.g. after Senior/PWD sales — the drawer has no centavo coins):
-        // still recorded as the variance, but no explanation is required.
-        if (abs($variance) >= 1 && mb_strlen(trim($this->closeNotes)) < 5) {
+        // Accountability: any over/short variance (including centavos now that centavo coins are supported)
+        // must be explained before closing.
+        if (abs($variance) >= 0.01 && mb_strlen(trim($this->closeNotes)) < 5) {
             $this->addError('closeNotes', 'The count is '.($variance > 0 ? 'over' : 'short').' by '.peso(abs($variance)).'. Add a short explanation.');
 
             return;
@@ -232,6 +239,18 @@ class CashDrawer extends Component
     {
         $shift = CashShift::with(['opener', 'cashMovements.user', 'stockChecks'])->where('status', 'open')->first();
         $checkItems = $shift && $this->showClose ? app(CashShiftService::class)->itemsToCheck($shift, $this->extraCheckIds) : collect();
+        $openingSealed = [];
+        if ($shift && $checkItems->isNotEmpty()) {
+            $deltas = \App\Models\StockMovement::query()
+                ->whereIn('inventory_item_id', $checkItems->pluck('id'))
+                ->where('created_at', '>=', $shift->opened_at)
+                ->selectRaw('inventory_item_id, SUM(quantity) as net_delta')
+                ->groupBy('inventory_item_id')
+                ->pluck('net_delta', 'inventory_item_id');
+            foreach ($checkItems as $ci) {
+                $openingSealed[$ci->id] = max(0, (int) $ci->quantity_on_hand - (int) ($deltas[$ci->id] ?? 0));
+            }
+        }
         $addable = $shift && $this->showClose
             ? \App\Models\InventoryItem::active()->whereNotIn('id', $checkItems->pluck('id'))
                 ->whereNotIn('id', $shift->stockChecks()->pluck('inventory_item_id'))->orderBy('name')->pluck('name', 'id')
@@ -240,6 +259,7 @@ class CashDrawer extends Component
         return view('livewire.sales.cash-drawer', [
             'shift' => $shift,
             'checkItems' => $checkItems,
+            'openingSealed' => $openingSealed,
             'addable' => $addable,
             'summary' => $shift?->summary(),
             'activeOrders' => $shift ? Order::where('cash_shift_id', $shift->id)->activeQueue()->count() : 0,

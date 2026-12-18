@@ -16,29 +16,34 @@ use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 
 /**
- * All order state changes go through here so that pricing, numbering, cash-drawer
- * linkage and audit logging are always consistent.
+ * All order state changes go through here so that pricing, numbering, upfront payment verification,
+ * BOM raw-ingredient stock enforcement, cash-drawer linkage and audit logging are always consistent.
  */
 class OrderService
 {
     public function __construct(
         private RecipeResolver $recipes = new RecipeResolver,
+        private InventoryService $inventory = new InventoryService,
     ) {}
 
     /**
-     * Create an order from the POS cart.
+     * Create and pay for an order from the POS cart.
+     * Per HEIM Café workflow, payment must be completed and confirmed before entering the preparation queue.
      *
      * @param  array<int, array{variant_id:int, quantity:int, addon_ids?:int[], notes?:string}>  $cart
      * @param  array{order_type:string, customer_name?:?string, table_number?:?string, notes?:?string, discount_id?:?int, discount_id_number?:?string}  $meta
-     * @param  array{method:string, amount_tendered?:?float, provider?:?string, reference_number?:?string}|null  $payment  null = pay later
+     * @param  array{method:string, amount_tendered?:?float, provider?:?string, payer_name?:?string, reference_number?:?string}  $payment
      */
-    public function place(array $cart, array $meta, ?array $payment = null, ?User $cashier = null, ?Carbon $at = null): Order
+    public function place(array $cart, array $meta, array $payment, ?User $cashier = null, ?Carbon $at = null): Order
     {
         $cashier ??= Auth::user();
         $at ??= now();
 
         if (empty($cart)) {
             throw new BusinessRuleException('The cart is empty. Add at least one item.');
+        }
+        if (empty($payment) || empty($payment['method'])) {
+            throw new BusinessRuleException('Complete and confirm payment before placing the order.');
         }
 
         $shift = CashShift::current();
@@ -48,12 +53,13 @@ class OrderService
 
         return DB::transaction(function () use ($cart, $meta, $payment, $cashier, $at, $shift) {
             // Prices are always re-read from the database — the browser is never trusted.
-            $variants = ProductVariant::with(['product.addons.ingredientRules', 'product.ingredients'])
+            $variants = ProductVariant::with(['product.addons.ingredientRules.item', 'product.ingredients.item'])
                 ->whereIn('id', collect($cart)->pluck('variant_id'))
                 ->get()->keyBy('id');
 
             $lines = [];
             $subtotal = 0.0;
+            $requiredByItem = [];
 
             foreach ($cart as $row) {
                 $variant = $variants[$row['variant_id']] ?? null;
@@ -70,16 +76,28 @@ class OrderService
                 $lineTotal = round(((float) $variant->price + $addonsTotal) * $qty, 2);
                 $subtotal += $lineTotal;
 
-                $lines[] = compact('variant', 'qty', 'addons', 'addonsTotal', 'lineTotal') + ['notes' => $row['notes'] ?? null];
+                $resolvedIngredients = $this->recipes->resolveFor($variant->product, $variant, $addons, $qty);
+                foreach ($resolvedIngredients as $ing) {
+                    $iid = (int) $ing['inventory_item_id'];
+                    if (! isset($requiredByItem[$iid])) {
+                        $requiredByItem[$iid] = ['qty' => 0.0, 'unit' => $ing['unit']];
+                    }
+                    $requiredByItem[$iid]['qty'] = round($requiredByItem[$iid]['qty'] + (float) $ing['quantity_used'], 2);
+                }
+
+                $lines[] = compact('variant', 'qty', 'addons', 'addonsTotal', 'lineTotal', 'resolvedIngredients')
+                    + ['notes' => $row['notes'] ?? null];
             }
+
+            // Enforce raw-ingredient & packaging availability under row locks before charging the customer.
+            $this->inventory->assertAvailableForRequirements($requiredByItem, $at);
 
             $discount = ! empty($meta['discount_id']) ? Discount::where('is_active', true)->find($meta['discount_id']) : null;
             if (! empty($meta['discount_id']) && ! $discount) {
-                // Turned off (or deleted) after the POS page was loaded — never charge a different price silently.
                 throw new BusinessRuleException('That discount is no longer available. Remove it from the order and try again.');
             }
-            if ($discount && $discount->requires_id && blank($meta['discount_id_number'] ?? null)) {
-                throw new BusinessRuleException("An ID number is required for the {$discount->name} discount.");
+            if ($discount && $discount->requires_id && mb_strlen(trim((string) ($meta['discount_id_number'] ?? ''))) < 4) {
+                throw new BusinessRuleException("Enter a valid {$discount->name} ID number (at least 4 characters).");
             }
 
             $totals = OrderPricing::compute($subtotal, $discount);
@@ -126,9 +144,14 @@ class OrderService
                     $item->addons()->create(['addon_id' => $addon->id, 'addon_name' => $addon->name, 'price' => $addon->price]);
                 }
 
-                // Sales ↔ Inventory: which items this line uses (listed in the end-of-shift stock check).
-                foreach ($this->recipes->itemsFor($line['variant']->product, $line['addons']) as $itemId) {
-                    $item->ingredients()->create(['inventory_item_id' => $itemId, 'created_at' => $at]);
+                // Sales ↔ Inventory (BOM): snapshot exact raw ingredients & quantities used by this line.
+                foreach ($line['resolvedIngredients'] as $ing) {
+                    $item->ingredients()->create([
+                        'inventory_item_id' => $ing['inventory_item_id'],
+                        'quantity_used' => $ing['quantity_used'],
+                        'unit' => $ing['unit'],
+                        'created_at' => $at,
+                    ]);
                 }
             }
 
@@ -136,16 +159,14 @@ class OrderService
                 "Placed order {$order->order_number} (Queue #{$queueNumber}) — ".peso($order->total_amount),
                 $order, null, ['total' => $order->total_amount, 'type' => $order->order_type, 'items' => count($lines)], $cashier);
 
-            if ($payment) {
-                $this->recordPayment($order, $payment, $cashier, $at);
-            }
+            $this->recordPayment($order, $payment, $cashier, $at);
 
             return $order->fresh(['items.addons', 'payment']);
         });
     }
 
     /**
-     * @param  array{method:string, amount_tendered?:?float, provider?:?string, reference_number?:?string}  $data
+     * @param  array{method:string, amount_tendered?:?float, provider?:?string, payer_name?:?string, reference_number?:?string}  $data
      */
     public function recordPayment(Order $order, array $data, ?User $by = null, ?Carbon $at = null): Payment
     {
@@ -155,7 +176,7 @@ class OrderService
         if ($order->isPaid()) {
             throw new BusinessRuleException("Order {$order->order_number} is already paid.");
         }
-        if (in_array($order->status, [Order::STATUS_CANCELLED, Order::STATUS_REFUNDED])) {
+        if (in_array($order->status, [Order::STATUS_CANCELLED, Order::STATUS_REFUNDED], true)) {
             throw new BusinessRuleException('A cancelled or refunded order cannot be paid.');
         }
         $shift = CashShift::current();
@@ -163,10 +184,17 @@ class OrderService
             throw new BusinessRuleException('Open the cash drawer (start a shift) before accepting payments.');
         }
 
-        $method = $data['method'];
+        $method = (string) ($data['method'] ?? '');
+        if (! array_key_exists($method, Payment::METHODS)) {
+            throw new BusinessRuleException('Choose a valid payment method (Cash, E-wallet, or Bank transfer).');
+        }
+
         $total = (float) $order->total_amount;
         $tendered = null;
         $change = 0.0;
+        $provider = null;
+        $payerName = null;
+        $reference = null;
 
         if ($method === 'cash') {
             $tendered = round((float) ($data['amount_tendered'] ?? 0), 2);
@@ -174,14 +202,36 @@ class OrderService
                 throw new BusinessRuleException('Cash received ('.peso($tendered).') is less than the amount due ('.peso($total).').');
             }
             $change = round($tendered - $total, 2);
-        } elseif (blank($data['reference_number'] ?? null)) {
-            throw new BusinessRuleException('Enter the transaction reference number for card / online payments.');
+        } else {
+            $allowedProviders = Payment::PROVIDERS[$method] ?? [];
+            $provider = trim((string) ($data['provider'] ?? ''));
+            if (! in_array($provider, $allowedProviders, true)) {
+                throw new BusinessRuleException('Select a valid payment provider.');
+            }
+
+            $payerName = trim((string) ($data['payer_name'] ?? ''));
+            if (mb_strlen($payerName) < 2) {
+                throw new BusinessRuleException('Enter the sender or account holder name (at least 2 characters).');
+            }
+
+            $reference = strtoupper(trim((string) ($data['reference_number'] ?? '')));
+            if (mb_strlen($reference) < 6 || ! preg_match('/^[A-Z0-9][A-Z0-9\-]{5,49}$/', $reference)) {
+                throw new BusinessRuleException('Enter a valid transaction reference number (6–50 letters, numbers, or dashes).');
+            }
+
+            // Prevent duplicate reference reuse across active paid orders.
+            $dup = Payment::query()
+                ->whereRaw('lower(reference_number) = ?', [mb_strtolower($reference)])
+                ->whereHas('order', fn ($q) => $q->where('payment_status', 'paid'))
+                ->exists();
+            if ($dup) {
+                throw new BusinessRuleException("Reference number {$reference} has already been used on another paid order.");
+            }
         }
 
-        return DB::transaction(function () use ($order, $data, $by, $at, $shift, $method, $total, $tendered, $change) {
-            // Re-check under a row lock: two cashiers (or a double click) must not pay the same order twice.
+        return DB::transaction(function () use ($order, $by, $at, $shift, $method, $total, $tendered, $change, $provider, $payerName, $reference) {
             $locked = Order::lockForUpdate()->findOrFail($order->id);
-            if ($locked->isPaid() || in_array($locked->status, [Order::STATUS_CANCELLED, Order::STATUS_REFUNDED])) {
+            if ($locked->isPaid() || in_array($locked->status, [Order::STATUS_CANCELLED, Order::STATUS_REFUNDED], true)) {
                 throw new BusinessRuleException("Order {$order->order_number} was just updated by someone else. Refresh and check it.");
             }
 
@@ -189,8 +239,9 @@ class OrderService
                 'received_by' => $by->id,
                 'cash_shift_id' => $shift->id,
                 'method' => $method,
-                'provider' => $method === 'cash' ? null : ($data['provider'] ?? null),
-                'reference_number' => $method === 'cash' ? null : $data['reference_number'],
+                'provider' => $provider,
+                'payer_name' => $payerName,
+                'reference_number' => $reference,
                 'amount' => $total,
                 'amount_tendered' => $tendered,
                 'change_amount' => $change,
@@ -200,62 +251,51 @@ class OrderService
 
             $order->forceFill(['payment_status' => 'paid', 'updated_at' => $at])->save();
 
+            // Automatically deduct raw ingredients consumed by this paid order from open bar containers.
+            $this->inventory->consumeForOrder($order, $by, $at);
+
             AuditLogger::log('sales', 'payment_received',
-                "Received {$payment->methodLabel()} payment of ".peso($total)." for {$order->order_number}",
-                $order, null, ['method' => $method, 'provider' => $payment->provider, 'reference' => $payment->reference_number, 'amount' => $total], $by);
+                "Received {$payment->methodLabel()}".($provider ? " ({$provider})" : '').' payment of '.peso($total)." for {$order->order_number}",
+                $order, null, ['method' => $method, 'provider' => $provider, 'payer_name' => $payerName, 'reference' => $reference, 'amount' => $total], $by);
 
             return $payment;
         });
     }
 
-    public function markReady(Order $order, ?User $by = null, ?Carbon $at = null): Order
-    {
-        if (! $order->canMarkReady()) {
-            throw new BusinessRuleException("Only pending orders can be marked ready.");
-        }
-        $at ??= now();
-        $order->forceFill(['status' => Order::STATUS_READY, 'ready_at' => $at, 'updated_at' => $at])->save();
-        AuditLogger::log('sales', 'order_ready', "Marked order {$order->order_number} as ready", $order,
-            ['status' => 'pending'], ['status' => 'ready'], $by);
-
-        return $order;
-    }
-
+    /**
+     * Single-step POS FIFO queue completion: marks an active paid order as served / completed.
+     * At HEIM Café, the barista taking the order and preparing the drink share one counter tablet,
+     * so orders move directly from In Queue (pending) -> Served / Completed in 1 tap.
+     */
     public function complete(Order $order, ?User $by = null, ?Carbon $at = null): Order
     {
-        if ($order->status !== Order::STATUS_READY) {
-            throw new BusinessRuleException('Only orders that are ready can be completed.');
+        if (! in_array($order->status, [Order::STATUS_PENDING, Order::STATUS_READY], true)) {
+            throw new BusinessRuleException('Only active orders in the queue can be marked as served.');
         }
         if (! $order->isPaid()) {
-            throw new BusinessRuleException('Collect payment before completing this order.');
-        }
-        $at ??= now();
-        $order->forceFill(['status' => Order::STATUS_COMPLETED, 'completed_at' => $at, 'updated_at' => $at])->save();
-        AuditLogger::log('sales', 'order_completed', "Completed order {$order->order_number} (served to customer)", $order,
-            ['status' => 'ready'], ['status' => 'completed'], $by);
-
-        return $order;
-    }
-
-    public function cancel(Order $order, string $reason, ?User $by = null): Order
-    {
-        if (! $order->canCancel()) {
-            throw new BusinessRuleException($order->isPaid()
-                ? 'This order is already paid — process a refund instead.'
-                : 'Only pending or ready orders can be cancelled.');
+            throw new BusinessRuleException('Payment must be recorded before serving this order.');
         }
         $old = $order->status;
-        $order->forceFill(['status' => Order::STATUS_CANCELLED, 'cancelled_at' => now(), 'cancel_reason' => $reason])->save();
-        AuditLogger::log('sales', 'cancelled', "Cancelled order {$order->order_number}: {$reason}", $order,
-            ['status' => $old], ['status' => 'cancelled', 'reason' => $reason], $by);
+        $at ??= now();
+        $order->forceFill([
+            'status' => Order::STATUS_COMPLETED,
+            'ready_at' => $order->ready_at ?? $at,
+            'completed_at' => $at,
+            'updated_at' => $at,
+        ])->save();
+
+        AuditLogger::log('sales', 'order_completed', "Served order {$order->order_number} (Queue #{$order->queue_number}) to customer", $order,
+            ['status' => $old], ['status' => 'completed'], $by);
 
         return $order;
     }
 
     /**
      * Full refund of a paid order. Requires a manager's PIN (approver).
+     * When $restockIngredients = true (order refunded before drinks were prepared), deducted BOM raw
+     * ingredients are returned to open bar containers.
      */
-    public function refund(Order $order, string $reason, User $approver, ?User $by = null, ?Carbon $at = null): Refund
+    public function refund(Order $order, string $reason, User $approver, bool $restockIngredients = false, ?User $by = null, ?Carbon $at = null): Refund
     {
         $by ??= Auth::user();
         $at ??= now();
@@ -276,16 +316,18 @@ class OrderService
             throw new BusinessRuleException('This order was free (₱0.00), so there is nothing to refund.');
         }
         if ($payment?->method === 'cash' && (float) $order->total_amount > $shift->computeExpectedCash()) {
-            // The cash has to physically come out of the drawer; it can't go below ₱0.
             throw new BusinessRuleException('Only '.peso($shift->computeExpectedCash()).' cash is in the drawer, but this refund is '
                 .peso($order->total_amount).'. Record a Cash in on the Cash drawer page first, then refund.');
         }
 
-        return DB::transaction(function () use ($order, $reason, $approver, $by, $at, $payment, $shift) {
-            // Re-check under a row lock so the same order can never be refunded twice.
+        return DB::transaction(function () use ($order, $reason, $approver, $restockIngredients, $by, $at, $payment, $shift) {
             $locked = Order::lockForUpdate()->findOrFail($order->id);
             if (! $locked->canRefund()) {
                 throw new BusinessRuleException('This order has already been refunded.');
+            }
+            // Served (completed) drinks were already handed to the customer and can never be restocked.
+            if ($locked->status === Order::STATUS_COMPLETED) {
+                $restockIngredients = false;
             }
 
             $refund = Refund::create([
@@ -297,6 +339,7 @@ class OrderService
                 'method' => $payment?->method ?? 'cash',
                 'amount' => $order->total_amount,
                 'reason' => $reason,
+                'restock_ingredients' => $restockIngredients,
                 'created_at' => $at,
                 'updated_at' => $at,
             ]);
@@ -304,9 +347,14 @@ class OrderService
             $old = $order->status;
             $order->forceFill(['status' => Order::STATUS_REFUNDED, 'payment_status' => 'refunded', 'updated_at' => $at])->save();
 
+            if ($restockIngredients) {
+                $this->inventory->restoreForRefund($order, $by, $at);
+            }
+
+            $stockNote = $restockIngredients ? ' (raw ingredients returned to bar stock)' : ' (drink already prepared — stock kept deducted)';
             AuditLogger::log('sales', 'refund',
-                "Refunded ".peso($refund->amount)." for {$order->order_number} (approved by {$approver->name}): {$reason}",
-                $order, ['status' => $old], ['status' => 'refunded', 'amount' => $refund->amount, 'approved_by' => $approver->name, 'reason' => $reason], $by);
+                'Refunded '.peso($refund->amount)." for {$order->order_number} (approved by {$approver->name}): {$reason}{$stockNote}",
+                $order, ['status' => $old], ['status' => 'refunded', 'amount' => $refund->amount, 'approved_by' => $approver->name, 'reason' => $reason, 'restock_ingredients' => $restockIngredients], $by);
 
             return $refund;
         });
@@ -314,7 +362,6 @@ class OrderService
 
     /**
      * Next order number (ORD-YYYYMMDD-0001) and daily queue number.
-     * A transaction-scoped advisory lock prevents two cashiers from getting the same number.
      */
     private function nextNumbers(Carbon $at): array
     {

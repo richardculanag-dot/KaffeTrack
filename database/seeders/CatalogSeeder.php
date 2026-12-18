@@ -8,6 +8,12 @@ use App\Models\Discount;
 use App\Models\Product;
 use Illuminate\Database\Seeder;
 
+/**
+ * Seeds HEIM Café's actual drink-only menu (37 drinks across 5 categories; zero pastries).
+ * Cup convention per HEIM menu: Hot = 8 oz, Iced = 12 oz (16 oz available for non-coffee options at +₱20).
+ * Add-ons are mapped per drink so Oat-milk drinks never redundantly offer "+ Oat milk" and black coffees
+ * never offer milk-replacement swaps.
+ */
 class CatalogSeeder extends Seeder
 {
     public function run(): void
@@ -24,40 +30,63 @@ class CatalogSeeder extends Seeder
             ['name' => 'Sea-salt cream foam', 'price' => 25],
         ])->mapWithKeys(fn ($a) => [$a['name'] => Addon::create($a + ['is_active' => true])]);
 
-        $coffeeAddons = ['Extra espresso shot', 'Oat milk', 'Almond milk', 'Vanilla syrup', 'Caramel drizzle', 'Sea-salt cream foam'];
-        $milkAddons = ['Oat milk', 'Almond milk', 'Vanilla syrup', 'Whipped cream'];
-        $frappeAddons = ['Extra espresso shot', 'Whipped cream', 'Caramel drizzle', 'Oat milk'];
+        $blackEspressoAddons = ['Extra espresso shot', 'Vanilla syrup', 'Sea-salt cream foam'];
+        $dairyEspressoAddons = ['Extra espresso shot', 'Oat milk', 'Almond milk', 'Vanilla syrup', 'Caramel drizzle', 'Sea-salt cream foam'];
+        $oatEspressoAddons = ['Extra espresso shot', 'Almond milk', 'Vanilla syrup', 'Caramel drizzle', 'Sea-salt cream foam'];
+
+        $blackColdBrewAddons = ['Extra espresso shot', 'Vanilla syrup', 'Sea-salt cream foam'];
+        $dairyColdBrewAddons = ['Extra espresso shot', 'Oat milk', 'Almond milk', 'Vanilla syrup', 'Sea-salt cream foam'];
+
+        $dairyMilkAddons = ['Oat milk', 'Almond milk', 'Vanilla syrup', 'Whipped cream', 'Sea-salt cream foam'];
+        $oatMilkAddons = ['Almond milk', 'Vanilla syrup', 'Whipped cream', 'Sea-salt cream foam'];
 
         $menu = [
-            ['Espresso Classics', 'coffee', [
-                ['Americano', 'ESP-AME', 'Double shot of HEIM house blend over hot or cold water.', [['12 oz Hot', 110], ['16 oz Iced', 130]], $coffeeAddons],
-                ['Café Latte', 'ESP-LAT', 'Espresso with steamed milk and a light layer of foam.', [['12 oz Hot', 130], ['16 oz Iced', 150]], $coffeeAddons],
-                ['Cappuccino', 'ESP-CAP', 'Equal parts espresso, steamed milk and thick foam.', [['8 oz Hot', 120], ['12 oz Hot', 135]], $coffeeAddons],
-                ['Spanish Latte', 'ESP-SPL', 'Sweetened condensed milk latte — a café favourite.', [['12 oz Hot', 145], ['16 oz Iced', 165]], $coffeeAddons],
-                ['Caramel Macchiato', 'ESP-CMA', 'Vanilla milk marked with espresso and caramel drizzle.', [['12 oz Hot', 150], ['16 oz Iced', 170]], $coffeeAddons],
-                ['Mocha', 'ESP-MOC', 'Espresso, dark chocolate and steamed milk.', [['12 oz Hot', 150], ['16 oz Iced', 170]], $coffeeAddons],
-                ['Davao Pour-Over', 'ESP-POV', 'Single-origin Mt. Apo beans, hand brewed.', [['Regular', 160]], []],
+            ['Espresso', 'coffee', [
+                ['Americano', 'ESP-AME', 'HEIM house espresso over hot or iced water.', [['8 oz Hot', 130], ['12 oz Iced', 135]], $blackEspressoAddons],
+                ['Latte', 'ESP-LAT', 'Smooth espresso paired with steamed or cold milk.', [['8 oz Hot', 140], ['12 oz Iced', 140]], $dairyEspressoAddons],
+                ['Spanish Latte', 'ESP-SPL', 'HEIM bestseller: espresso with sweetened condensed milk and fresh milk.', [['8 oz Hot', 140], ['12 oz Iced', 150]], $dairyEspressoAddons],
+                ['Mocha', 'ESP-MOC', 'Espresso blended with rich dark chocolate sauce and milk.', [['8 oz Hot', 140], ['12 oz Iced', 150]], $dairyEspressoAddons],
+                ['Hazel Nut Mocha', 'ESP-HNM', 'Espresso with dark chocolate, roasted hazelnut syrup and milk.', [['8 oz Hot', 145], ['12 oz Iced', 155]], $dairyEspressoAddons],
+                ['Caramel Latte', 'ESP-CAR', 'Espresso layered with milk and buttery caramel sauce.', [['8 oz Hot', 150], ['12 oz Iced', 160]], $dairyEspressoAddons],
+                ['Cinnamon Latte', 'ESP-CIN', 'Warm spiced cinnamon syrup combined with espresso and milk.', [['8 oz Hot', 150], ['12 oz Iced', 160]], $dairyEspressoAddons],
+                ['Cinnamon Oat Latte', 'ESP-COL', 'HEIM bestseller: iced cinnamon espresso crafted with creamy oat milk.', [['12 oz Iced', 180]], $oatEspressoAddons],
+                ['Solace', 'ESP-SOL', 'HEIM signature iced espresso with dark chocolate and cinnamon.', [['12 oz Iced', 160]], $dairyEspressoAddons],
+                ['Honey Oat Latte', 'ESP-HOL', 'Iced espresso sweetened with honey syrup over oat milk.', [['12 oz Iced', 160]], $oatEspressoAddons],
+                ['Salted Cream', 'ESP-SCR', 'Iced espresso latte topped with signature sea-salt cream foam.', [['12 oz Iced', 155]], $dairyEspressoAddons],
+                ['Cookie Latte', 'ESP-CKL', 'Iced espresso latte infused with cookie crumbs and cream.', [['12 oz Iced', 160]], $dairyEspressoAddons],
+                ['Orange Espresso', 'ESP-ORG', 'Bright citrus orange infusion topped with fresh espresso.', [['12 oz Iced', 150]], ['Extra espresso shot']],
+            ]],
+            ['Cold Brew', 'snowflake', [
+                ['Cold Brew', 'CBR-REG', 'Slow-steeped HEIM cold brew served over ice.', [['12 oz Iced', 135]], $blackColdBrewAddons],
+                ['Cold Brew Latte', 'CBR-LAT', 'Cold brew mellowed with chilled fresh milk.', [['12 oz Iced', 140]], $dairyColdBrewAddons],
+                ['Spanish Cold Brew', 'CBR-SPL', 'HEIM bestseller: cold brew sweetened with condensed milk and fresh milk.', [['12 oz Iced', 155]], $dairyColdBrewAddons],
+                ['Bottled Spanish Cold Brew', 'CBR-BSP', 'Ready-to-go 250 ml bottled Spanish Cold Brew.', [['Bottled', 170]], []],
+                ['Orange Cold Brew', 'CBR-ORG', 'Crisp cold brew layered with tangy orange citrus.', [['12 oz Iced', 150]], []],
+                ['Lychee Apple Cold Brew', 'CBR-LYC', 'Refreshing cold brew infused with lychee and apple notes.', [['12 oz Iced', 160]], []],
+            ]],
+            ['Refreshers', 'cup', [
+                ['Lychee Apple', 'REF-LYC', 'HEIM bestseller: chilled lychee and crisp apple refresher.', [['12 oz Iced', 130], ['16 oz Iced', 150]], []],
+                ['Strawberry', 'REF-STR', 'Sweet-tart iced strawberry fruit refresher.', [['12 oz Iced', 130], ['16 oz Iced', 150]], []],
+                ['Passion Fruit', 'REF-PAS', 'HEIM bestseller: tropical iced passion fruit refresher.', [['12 oz Iced', 130], ['16 oz Iced', 150]], []],
+                ['Orange', 'REF-ORG', 'Bright chilled orange refresher.', [['12 oz Iced', 130], ['16 oz Iced', 150]], []],
+                ['Berry Fizz', 'REF-BER', 'Sparkling mixed berry soda refresher.', [['12 oz Iced', 140], ['16 oz Iced', 160]], []],
+                ['Apple Fizz', 'REF-APP', 'Crisp sparkling apple soda refresher.', [['12 oz Iced', 140], ['16 oz Iced', 160]], []],
+                ['Lemon Ginger Fizz', 'REF-LGF', 'Zesty sparkling lemon and ginger refresher.', [['12 oz Iced', 140], ['16 oz Iced', 160]], []],
+            ]],
+            ['Matcha Series', 'leaf', [
+                ['Hot Matcha Latte', 'MAT-HOT', 'Warm whisked matcha green tea with steamed fresh milk.', [['8 oz Hot', 150]], $dairyMilkAddons],
+                ['Iced Matcha', 'MAT-ICE', 'Chilled whisked matcha layered over fresh milk and ice.', [['12 oz Iced', 170], ['16 oz Iced', 190]], $dairyMilkAddons],
+                ['Matcha Oat Latte', 'MAT-OAT', 'HEIM bestseller: iced ceremonial matcha paired with oat milk.', [['12 oz Iced', 180], ['16 oz Iced', 200]], $oatMilkAddons],
+                ['Seasalt Matcha Oat Latte', 'MAT-SEA', 'HEIM bestseller: iced matcha oat latte finished with sea-salt cream.', [['12 oz Iced', 190], ['16 oz Iced', 210]], $oatMilkAddons],
+                ['Strawberry Cream Matcha', 'MAT-STR', 'Layered strawberry puree, cream milk and matcha.', [['12 oz Iced', 190], ['16 oz Iced', 210]], $dairyMilkAddons],
             ]],
             ['Non-Coffee', 'cup', [
-                ['Matcha Latte', 'NCF-MAT', 'Ceremonial-grade matcha with milk.', [['12 oz Hot', 150], ['16 oz Iced', 170]], $milkAddons],
-                ['Dark Chocolate', 'NCF-CHO', 'Rich Davao cacao hot or iced chocolate.', [['12 oz Hot', 135], ['16 oz Iced', 155]], $milkAddons],
-                ['Strawberry Milk', 'NCF-STR', 'Real strawberry compote with fresh milk.', [['16 oz Iced', 150]], $milkAddons],
-            ]],
-            ['Frappés', 'snowflake', [
-                ['Java Chip Frappé', 'FRP-JAV', 'Blended coffee with chocolate chips.', [['16 oz', 175], ['22 oz', 195]], $frappeAddons],
-                ['Caramel Frappé', 'FRP-CAR', 'Blended coffee, caramel and cream.', [['16 oz', 170], ['22 oz', 190]], $frappeAddons],
-                ['Matcha Cream Frappé', 'FRP-MAT', 'Blended matcha with milk and cream.', [['16 oz', 180], ['22 oz', 200]], $frappeAddons],
-            ]],
-            ['Tea', 'leaf', [
-                ['Calamansi Iced Tea', 'TEA-CAL', 'House-brewed black tea with local calamansi.', [['16 oz', 95], ['22 oz', 115]], []],
-                ['Chamomile', 'TEA-CHA', 'Soothing chamomile herbal tea.', [['12 oz Hot', 100]], []],
-            ]],
-            ['Pastries', 'cake', [
-                ['Butter Croissant', 'PAS-CRO', 'Flaky, all-butter croissant baked daily.', [['Regular', 95]], []],
-                ['Ensaymada', 'PAS-ENS', 'Soft brioche with butter, sugar and cheese.', [['Regular', 85]], []],
-                ['Banana Bread', 'PAS-BAN', 'Moist banana bread with walnuts.', [['Slice', 75]], []],
-                ['Blueberry Cheesecake', 'PAS-CHE', 'New York-style cheesecake with blueberry topping.', [['Slice', 165]], []],
-                ['Chocolate Chip Cookie', 'PAS-COO', 'Chewy cookie with dark chocolate chunks.', [['Regular', 65]], []],
+                ['Choco', 'NCF-CHO', 'Rich dark chocolate blended with hot or cold fresh milk.', [['8 oz Hot', 140], ['12 oz Iced', 150], ['16 oz Iced', 170]], $dairyMilkAddons],
+                ['Milo Dino', 'NCF-MIL', 'HEIM bestseller: iced malted chocolate milk topped with Milo crumble.', [['12 oz Iced', 150], ['16 oz Iced', 170]], $dairyMilkAddons],
+                ['Chocolate Cookie', 'NCF-CHC', 'HEIM bestseller: iced chocolate milk with crushed cookie crumbs.', [['12 oz Iced', 160], ['16 oz Iced', 180]], $dairyMilkAddons],
+                ['Strawberry Cream', 'NCF-STC', 'HEIM bestseller: iced strawberry puree with velvety cream milk.', [['12 oz Iced', 160], ['16 oz Iced', 180]], $dairyMilkAddons],
+                ['Strawberry Cream Cookie', 'NCF-SCC', 'Iced strawberry cream layered with crushed cookie crumbs.', [['12 oz Iced', 180], ['16 oz Iced', 200]], $dairyMilkAddons],
+                ['Hojicha', 'NCF-HOJ', 'Roasted Japanese green tea latte served iced (12 oz).', [['12 oz Iced', 190]], $dairyMilkAddons],
             ]],
         ];
 

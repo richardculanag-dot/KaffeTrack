@@ -22,9 +22,9 @@ use Livewire\WithFileUploads;
 use Livewire\WithPagination;
 
 /**
- * Menu products. A product can list the inventory items it uses ("Café Latte uses Fresh Milk and
- * House Blend Beans") — no amounts, because drinks are hand-made without fixed recipes. The link
- * decides which items appear in the end-of-shift stock check (see CashShiftService::itemsToCheck).
+ * HEIM Café drink menu & Bill of Materials (BOM) recipe configuration.
+ * Each drink maps its raw ingredients with configurable quantities (g, ml, pcs) and computes
+ * live estimated ingredient cost (COGS) and gross margin from batch delivery unit costs.
  */
 #[Title('Products')]
 class ProductList extends Component
@@ -91,7 +91,11 @@ class ProductList extends Component
         ];
         $this->variants = $product->variants->map(fn ($v) => ['id' => $v->id, 'name' => $v->name, 'price' => (float) $v->price, 'is_default' => $v->is_default])->all();
         $this->addonIds = $product->addons->pluck('id')->map(fn ($id) => (string) $id)->all();
-        $this->ingredients = $product->ingredients->map(fn ($i) => ['role' => $i->role, 'inventory_item_id' => (string) $i->inventory_item_id])->all();
+        $this->ingredients = $product->ingredients->map(fn ($i) => [
+            'role' => $i->role,
+            'inventory_item_id' => (string) $i->inventory_item_id,
+            'quantity_used' => fmod((float) $i->quantity_used, 1.0) == 0.0 ? (string) (int) $i->quantity_used : (string) $i->quantity_used,
+        ])->all();
         $this->photo = null;
         $this->removePhoto = false;
         $this->showForm = true;
@@ -99,7 +103,7 @@ class ProductList extends Component
 
     public function addIngredient(): void
     {
-        $this->ingredients[] = ['role' => '', 'inventory_item_id' => ''];
+        $this->ingredients[] = ['role' => '', 'inventory_item_id' => '', 'quantity_used' => '1'];
     }
 
     public function removeIngredient(int $index): void
@@ -152,10 +156,12 @@ class ProductList extends Component
             'ingredients' => ['array', 'max:10'],
             'ingredients.*.role' => ['required', 'string', 'max:30', 'distinct:ignore_case'],
             'ingredients.*.inventory_item_id' => ['required', Rule::exists('inventory_items', 'id')->whereNull('deleted_at')],
+            'ingredients.*.quantity_used' => ['required', 'numeric', 'min:0.01', 'max:5000'],
         ], [
             'ingredients.*.role.required' => 'Name what this item is for, e.g. milk.',
             'ingredients.*.role.distinct' => 'Each role can be used once (an add-on replaces it by this name).',
             'ingredients.*.inventory_item_id.required' => 'Choose an inventory item.',
+            'ingredients.*.quantity_used.required' => 'Enter the amount used per drink.',
             'variants.*.name.required' => 'Name this size, e.g. “12 oz Hot” or “Regular”.',
             'variants.*.name.distinct' => 'Each size needs a different name.',
             'variants.*.price.required' => 'Enter a price.',
@@ -199,20 +205,27 @@ class ProductList extends Component
             $product->variants()->whereNotIn('id', $keep)->get()->each->delete();
             $product->addons()->sync($this->addonIds);
 
-            // Inventory items this product uses (replace the whole list; sales keep their own snapshot).
-            $itemNames = InventoryItem::withTrashed()->pluck('name', 'id');
-            $describe = fn ($rows) => collect($rows)->mapWithKeys(fn ($r) => [mb_strtolower(trim($r['role'])) => $itemNames[$r['inventory_item_id']]])->sortKeys()->all();
+            // Inventory items & BOM quantities this drink uses (sales keep their own historical snapshot).
+            $itemsMeta = InventoryItem::withTrashed()->get(['id', 'name', 'base_unit'])->keyBy('id');
+            $describe = fn ($rows) => collect($rows)->mapWithKeys(function ($r) use ($itemsMeta) {
+                $it = $itemsMeta[$r['inventory_item_id']] ?? null;
+                $q = round((float) ($r['quantity_used'] ?? 1), 2);
+                $qFmt = fmod($q, 1.0) == 0.0 ? number_format($q, 0) : number_format($q, 2);
+
+                return [mb_strtolower(trim($r['role'])) => ($it?->name ?? 'Item')." ({$qFmt}".($it?->base_unit ? ' '.$it->base_unit : '').')'];
+            })->sortKeys()->all();
             $before = $product->exists ? $describe($product->ingredients()->get()->toArray()) : [];
             $product->ingredients()->delete();
             foreach ($this->ingredients as $row) {
                 $product->ingredients()->create([
                     'role' => mb_strtolower(trim($row['role'])),
                     'inventory_item_id' => (int) $row['inventory_item_id'],
+                    'quantity_used' => round((float) ($row['quantity_used'] ?? 1), 2),
                 ]);
             }
             $after = $describe($this->ingredients);
             if ($before != $after) {
-                AuditLogger::log('products', 'ingredients_updated', "Updated inventory items used by \"{$product->name}\"", $product, $before ?: null, $after ?: null);
+                AuditLogger::log('products', 'ingredients_updated', "Updated BOM recipe of \"{$product->name}\"", $product, $before ?: null, $after ?: null);
             }
 
             $newPrices = collect($this->variants)->mapWithKeys(fn ($v) => [DisplayName::clean($v['name']) => round((float) $v['price'], 2)])->all();
@@ -260,17 +273,33 @@ class ProductList extends Component
             ->selectRaw('order_items.product_id, SUM(order_items.quantity) as qty')
             ->pluck('qty', 'product_id');
 
+        $products = Product::with(['category', 'variants', 'ingredients.item'])->withCount('addons')
+            ->when($this->search, fn ($q) => $q->where(fn ($w) => $w->whereRaw('lower(name) like ?', ['%'.mb_strtolower($this->search).'%'])->orWhereRaw('lower(code) like ?', ['%'.mb_strtolower($this->search).'%'])))
+            ->when($this->category, fn ($q) => $q->where('category_id', $this->category))
+            ->when($this->availability !== '', fn ($q) => $q->where('is_available', $this->availability === '1'))
+            ->orderBy('category_id')->orderBy('name')
+            ->paginate(15);
+
+        $resolver = new \App\Services\RecipeResolver;
+        $costPerBase = InventoryItem::with('availableBatches')->get()->mapWithKeys(fn (InventoryItem $i) => [$i->id => $i->costPerBaseUnit()])->all();
+        $cogs = [];
+        foreach ($products as $p) {
+            $defVar = $p->variants->firstWhere('is_default', true) ?? $p->variants->first();
+            $cost = $resolver->estimateCost($p, $defVar, $costPerBase);
+            $price = (float) ($defVar?->price ?? 0);
+            $cogs[$p->id] = [
+                'cost' => $cost,
+                'margin' => $price > 0 ? round((($price - $cost) / $price) * 100, 1) : null,
+            ];
+        }
+
         return view('livewire.products.product-list', [
-            'products' => Product::with(['category', 'variants', 'ingredients.item'])->withCount('addons')
-                ->when($this->search, fn ($q) => $q->where(fn ($w) => $w->whereRaw('lower(name) like ?', ['%'.mb_strtolower($this->search).'%'])->orWhereRaw('lower(code) like ?', ['%'.mb_strtolower($this->search).'%'])))
-                ->when($this->category, fn ($q) => $q->where('category_id', $this->category))
-                ->when($this->availability !== '', fn ($q) => $q->where('is_available', $this->availability === '1'))
-                ->orderBy('category_id')->orderBy('name')
-                ->paginate(15),
+            'products' => $products,
+            'cogs' => $cogs,
             'sold' => $sold,
             'categories' => Category::orderBy('sort_order')->orderBy('name')->pluck('name', 'id'),
             'addons' => Addon::where('is_active', true)->orderBy('name')->get(),
-            'inventoryItems' => InventoryItem::where('is_active', true)->orderBy('name')->get(['id', 'name', 'unit']),
+            'inventoryItems' => InventoryItem::where('is_active', true)->orderBy('name')->get(['id', 'name', 'unit', 'base_unit']),
         ]);
     }
 }

@@ -74,6 +74,7 @@
             <tr><td>{{ $order->payment->methodLabel() }}{{ $order->payment->provider ? ' ('.$order->payment->provider.')' : '' }}</td>
                 <td class="r">{{ peso($order->payment->amount_tendered ?? $order->payment->amount, false) }}</td></tr>
             @if ($order->payment->method === 'cash')<tr><td>Change</td><td class="r">{{ peso($order->payment->change_amount, false) }}</td></tr>@endif
+            @if ($order->payment->payer_name)<tr><td class="muted">Sender</td><td class="r muted">{{ $order->payment->payer_name }}</td></tr>@endif
             @if ($order->payment->reference_number)<tr><td class="muted">Ref no.</td><td class="r muted">{{ $order->payment->reference_number }}</td></tr>@endif
         @else
             <tr><td colspan="2" class="c b">*** UNPAID ***</td></tr>

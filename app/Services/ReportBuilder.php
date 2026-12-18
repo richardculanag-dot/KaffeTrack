@@ -97,7 +97,7 @@ class ReportBuilder
 
     private function inventory(): array
     {
-        $items = InventoryItem::with(['category', 'availableBatches'])->orderBy('item_category_id')->orderBy('name')->get();
+        $items = InventoryItem::with(['category', 'availableBatches', 'currentUsage'])->orderBy('item_category_id')->orderBy('name')->get();
 
         $moves = StockMovement::whereBetween('created_at', [$this->from, $this->to])
             ->selectRaw('inventory_item_id, type, SUM(quantity) as qty, SUM(ABS(quantity) * COALESCE(unit_cost,0)) as cost')
@@ -183,9 +183,24 @@ class ReportBuilder
         $opened = (float) $rows->sum('opened_cost');
         $lost = (float) $rows->sum('lost_cost');
 
+        // Theoretical BOM Cost of Goods Sold (COGS) from actual deducted recipe ingredients in the period.
+        $costPerBase = InventoryItem::withTrashed()->with(['availableBatches', 'batches'])->get()
+            ->mapWithKeys(fn (InventoryItem $i) => [$i->id => $i->costPerBaseUnit()])->all();
+        $bomUsed = \App\Models\OrderItemIngredient::query()
+            ->whereNotNull('deducted_at')
+            ->whereBetween('deducted_at', [$this->from, $this->to])
+            ->selectRaw('inventory_item_id, SUM(quantity_used) as qty')
+            ->groupBy('inventory_item_id')
+            ->pluck('qty', 'inventory_item_id');
+        $bomCogs = 0.0;
+        foreach ($bomUsed as $iid => $q) {
+            $bomCogs += (float) $q * ($costPerBase[$iid] ?? 0.0);
+        }
+
         return [
             'rows' => $rows,
             'sales' => $sales,
+            'bom_cogs' => round($bomCogs, 2),
             'opened_cost' => round($opened, 2),
             'lost_cost' => round($lost, 2),
             'ratio' => $sales > 0 ? round(($opened + $lost) / $sales * 100, 1) : null,

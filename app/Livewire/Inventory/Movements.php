@@ -4,6 +4,7 @@ namespace App\Livewire\Inventory;
 
 use App\Models\InventoryItem;
 use App\Models\ItemUsage;
+use App\Models\OrderItemIngredient;
 use App\Models\StockMovement;
 use App\Models\User;
 use Livewire\Attributes\Title;
@@ -17,7 +18,7 @@ class Movements extends Component
     use WithPagination;
 
     #[Url]
-    public string $tab = 'ledger'; // ledger | usage
+    public string $tab = 'ledger'; // ledger | bom | usage
 
     #[Url]
     public $item = '';
@@ -42,8 +43,8 @@ class Movements extends Component
 
     public function updating($name): void
     {
-        // Two paginated tables on one page, each with its own page parameter.
         $this->resetPage('ledgerPage');
+        $this->resetPage('bomPage');
         $this->resetPage('usagePage');
     }
 
@@ -60,7 +61,7 @@ class Movements extends Component
         $this->to = clean_date($this->to) ?? today()->toDateString();
         $this->item = (string) (clean_id($this->item) ?? '');
         $this->user = (string) (clean_id($this->user) ?? '');
-        $this->tab = in_array($this->tab, ['ledger', 'usage'], true) ? $this->tab : 'ledger';
+        $this->tab = in_array($this->tab, ['ledger', 'bom', 'usage'], true) ? $this->tab : 'ledger';
         $range = [$this->from.' 00:00:00', $this->to.' 23:59:59'];
 
         $movements = StockMovement::with(['item', 'user', 'batch'])
@@ -70,6 +71,14 @@ class Movements extends Component
             ->when($this->user, fn ($q) => $q->where('user_id', $this->user))
             ->latest('created_at')->latest('id')
             ->paginate(20, pageName: 'ledgerPage');
+
+        $bomDeductions = OrderItemIngredient::with(['item', 'orderItem.order.cashier'])
+            ->whereNotNull('deducted_at')
+            ->whereBetween('deducted_at', $range)
+            ->when($this->item, fn ($q) => $q->where('inventory_item_id', $this->item))
+            ->when($this->user, fn ($q) => $q->whereHas('orderItem.order', fn ($o) => $o->where('user_id', $this->user)))
+            ->latest('deducted_at')->latest('id')
+            ->paginate(20, pageName: 'bomPage');
 
         $usages = ItemUsage::with(['item', 'opener', 'closer'])
             ->whereBetween('opened_at', $range)
@@ -85,6 +94,7 @@ class Movements extends Component
 
         return view('livewire.inventory.movements', [
             'movements' => $movements,
+            'bomDeductions' => $bomDeductions,
             'usages' => $usages,
             'totals' => $totals,
             'items' => InventoryItem::withTrashed()->orderBy('name')->pluck('name', 'id'),

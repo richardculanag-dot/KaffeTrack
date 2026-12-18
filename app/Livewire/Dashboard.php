@@ -35,6 +35,7 @@ class Dashboard extends Component
         $series = $a->salesSeries();
         $peak = $a->peakHours();
         $top = $a->topProducts(7);
+        $topIngredients = $a->topIngredients(8);
         $categories = $a->salesByCategory();
         $mix = $a->paymentMix();
 
@@ -70,7 +71,7 @@ class Dashboard extends Component
             'top' => [
                 'type' => 'bar',
                 'data' => ['labels' => $top->pluck('name'), 'datasets' => [[
-                    'label' => 'Cups / pieces sold', 'data' => $top->pluck('qty'), 'backgroundColor' => '#2f6b4f', 'borderRadius' => 4, 'maxBarThickness' => 18,
+                    'label' => 'Cups sold', 'data' => $top->pluck('qty'), 'backgroundColor' => '#2f6b4f', 'borderRadius' => 4, 'maxBarThickness' => 18,
                 ]]],
                 'options' => ['indexAxis' => 'y', 'plugins' => ['legend' => ['display' => false]], 'scales' => ['x' => ['beginAtZero' => true, 'grid' => ['color' => '#eef3ef']], 'y' => ['grid' => ['display' => false]]]],
             ],
@@ -85,8 +86,8 @@ class Dashboard extends Component
         ];
 
         $live = [
-            'pending' => Order::where('status', 'pending')->count(),
-            'ready' => Order::where('status', 'ready')->count(),
+            'in_queue' => Order::activeQueue()->count(),
+            'completed_today' => Order::whereDate('created_at', today())->where('status', 'completed')->count(),
             'shift' => CashShift::with('opener')->where('status', 'open')->first(),
             'low' => InventoryItem::active()->lowStock()->orderBy('quantity_on_hand')->limit(5)->get(),
         ];
@@ -97,6 +98,7 @@ class Dashboard extends Component
             'before' => $before,
             'charts' => $charts,
             'categories' => $categories,
+            'topIngredients' => $topIngredients,
             'mix' => $mix,
             'live' => $live,
             'recent' => $recent,

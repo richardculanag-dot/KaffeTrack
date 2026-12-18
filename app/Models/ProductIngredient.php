@@ -12,9 +12,14 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 class ProductIngredient extends Model
 {
     /** Suggested role names; any short label works. */
-    public const ROLES = ['espresso', 'milk', 'base', 'sweetener', 'sauce', 'topping', 'other'];
+    public const ROLES = ['espresso', 'milk', 'base', 'sweetener', 'sauce', 'topping', 'cup', 'straw', 'other'];
 
-    protected $fillable = ['product_id', 'inventory_item_id', 'role'];
+    protected $fillable = ['product_id', 'inventory_item_id', 'role', 'quantity_used'];
+
+    protected function casts(): array
+    {
+        return ['quantity_used' => 'decimal:2'];
+    }
 
     public function product(): BelongsTo
     {

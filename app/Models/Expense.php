@@ -12,7 +12,7 @@ class Expense extends Model
     use Auditable, SoftDeletes;
 
     public const PAYMENT_METHODS = [
-        'cash' => 'Cash', 'bank_transfer' => 'Bank transfer', 'card' => 'Card', 'online' => 'Online / e-wallet', 'check' => 'Check',
+        'cash' => 'Cash', 'ewallet' => 'E-wallet', 'bank_transfer' => 'Bank transfer', 'check' => 'Check',
     ];
 
     protected string $auditModule = 'finance';

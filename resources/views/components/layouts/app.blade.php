@@ -10,7 +10,7 @@
         ]],
         ['group' => 'Sales', 'items' => [
             ['Point of sale', 'pos', 'pos', 'pos', false],
-            ['Order queue', 'orders.index', 'orders.*', 'orders', false],
+            ['Orders & refunds', 'orders.index', 'orders.*', 'orders', false],
             ['Cash drawer', 'shifts.index', 'shifts.*', 'drawer', false],
         ]],
         ['group' => 'Inventory', 'items' => [

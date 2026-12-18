@@ -7,15 +7,19 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class Payment extends Model
 {
-    public const METHODS = ['cash' => 'Cash', 'card' => 'Card', 'online' => 'Online'];
+    public const METHODS = [
+        'cash' => 'Cash',
+        'ewallet' => 'E-wallet',
+        'bank_transfer' => 'Bank transfer',
+    ];
 
     public const PROVIDERS = [
-        'card' => ['Visa', 'Mastercard', 'JCB', 'Amex', 'Other card'],
-        'online' => ['GCash', 'Maya', 'QR Ph', 'Bank transfer', 'Other e-wallet'],
+        'ewallet' => ['GCash', 'Maya', 'QR Ph'],
+        'bank_transfer' => ['BDO', 'BPI', 'UnionBank', 'Metrobank', 'Landbank', 'Other bank'],
     ];
 
     protected $fillable = [
-        'order_id', 'received_by', 'cash_shift_id', 'method', 'provider', 'reference_number',
+        'order_id', 'received_by', 'cash_shift_id', 'method', 'provider', 'payer_name', 'reference_number',
         'amount', 'amount_tendered', 'change_amount', 'created_at', 'updated_at'
     ];
 

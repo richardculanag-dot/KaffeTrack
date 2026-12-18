@@ -104,9 +104,13 @@
                         <x-input label="{{ $rule['action'] === 'replace' ? 'Role it replaces' : 'Role name' }}" name="rule.role" wire:model.blur="rule.role" list="addon-roles" required
                                  placeholder="{{ $rule['action'] === 'replace' ? 'e.g. milk' : 'e.g. extra shot' }}"
                                  help="{{ $rule['action'] === 'replace' ? 'Same name as on the product, e.g. milk.' : 'A short label for this extra.' }}" />
-                        <x-select label="{{ $rule['action'] === 'replace' ? 'Use this item instead' : 'Item it adds' }}" name="rule.inventory_item_id" wire:model="rule.inventory_item_id" required
+                        <x-select label="{{ $rule['action'] === 'replace' ? 'Use this item instead' : 'Item it adds' }}" name="rule.inventory_item_id" wire:model.live="rule.inventory_item_id" required
                                   :options="$inventoryItems->mapWithKeys(fn ($it) => [$it->id => $it->name.' — '.$it->unit])" placeholder="Choose an item" />
                     </div>
+                    @php $ruleUnit = $inventoryItems->firstWhere('id', (int) ($rule['inventory_item_id'] ?? 0))?->base_unit ?? ''; @endphp
+                    <x-input label="Amount used per add-on" name="rule.quantity_used" type="number" step="0.01" min="0.01" wire:model.blur="rule.quantity_used"
+                             :suffix="$ruleUnit" optional placeholder="{{ $rule['action'] === 'replace' ? 'Same as replaced ingredient' : 'e.g. 18 or 20' }}"
+                             help="{{ $rule['action'] === 'replace' ? 'Leave blank to use the drink\'s existing recipe quantity.' : 'Amount deducted per add-on (ml, g, or pcs).' }}" />
                     <datalist id="addon-roles">
                         @foreach (\App\Models\ProductIngredient::ROLES as $role)<option value="{{ $role }}"></option>@endforeach
                     </datalist>

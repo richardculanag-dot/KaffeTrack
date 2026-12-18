@@ -198,6 +198,326 @@ class InventoryService
     }
 
     /**
+     * Record how much remains in an opened container at the bar (e.g. 500 ml left in a 1 L milk carton).
+     * If set to 0, automatically marks the open container as depleted.
+     */
+    public function updateOpenRemaining(ItemUsage $usage, float $remainingAmount, ?string $notes = null, ?User $by = null, ?Carbon $at = null): ItemUsage
+    {
+        $by ??= Auth::user();
+        $at ??= now();
+
+        if ($usage->status !== ItemUsage::STATUS_IN_USE) {
+            throw new BusinessRuleException('Only an open unit can have its remaining level updated.');
+        }
+
+        $usage->loadMissing('item');
+        $item = $usage->item;
+        $initial = (float) ($usage->initial_amount ?? $item->pack_size ?? 0);
+        if ($initial <= 0) {
+            throw new BusinessRuleException("Set a pack size on {$item->name} before recording remaining amounts.");
+        }
+
+        $rounded = round($remainingAmount, 2);
+        if ($rounded < 0 || $rounded > $initial) {
+            throw new BusinessRuleException("Remaining amount must be between 0 and {$initial} {$item->base_unit}.");
+        }
+
+        return DB::transaction(function () use ($usage, $item, $initial, $rounded, $notes, $by, $at) {
+            $locked = ItemUsage::lockForUpdate()->findOrFail($usage->id);
+            if ($locked->status !== ItemUsage::STATUS_IN_USE) {
+                throw new BusinessRuleException('This unit has already been closed.');
+            }
+
+            $before = $locked->remaining_amount !== null ? (float) $locked->remaining_amount : $initial;
+            $unit = $locked->amount_unit ?: $item->base_unit;
+
+            if ($rounded <= 0) {
+                $locked->forceFill([
+                    'initial_amount' => $initial,
+                    'remaining_amount' => 0,
+                    'amount_unit' => $unit,
+                ])->save();
+
+                return $this->closeUsage($locked, ItemUsage::STATUS_DEPLETED, $notes ?: 'Marked empty during bar level check', $by, $at);
+            }
+
+            $locked->forceFill([
+                'initial_amount' => $initial,
+                'remaining_amount' => $rounded,
+                'amount_unit' => $unit,
+                'notes' => $notes ?: $locked->notes,
+                'updated_at' => $at,
+            ])->save();
+
+            $pct = (int) round(($rounded / $initial) * 100);
+            AuditLogger::log('inventory', 'remaining_updated',
+                "Updated open {$item->name} remaining level: {$before} -> {$rounded} {$unit} ({$pct}% left)".($notes ? " — {$notes}" : ''),
+                $locked, ['remaining_amount' => $before], ['remaining_amount' => $rounded, 'percent' => $pct], $by);
+
+            return $locked;
+        });
+    }
+
+    /**
+     * Enforce raw-ingredient availability across the entire cart before recording a paid order.
+     *
+     * @param  array<int, array{qty:float, unit:?string}>  $requirements  keyed by inventory_item_id
+     */
+    public function assertAvailableForRequirements(array $requirements, ?Carbon $at = null): void
+    {
+        $at ??= now();
+        if (empty($requirements)) {
+            return;
+        }
+
+        $ids = array_map('intval', array_keys($requirements));
+        sort($ids);
+
+        $items = InventoryItem::with(['currentUsage', 'availableBatches'])
+            ->whereIn('id', $ids)
+            ->orderBy('id')
+            ->lockForUpdate()
+            ->get()
+            ->keyBy('id');
+
+        foreach ($ids as $id) {
+            $needed = round((float) ($requirements[$id]['qty'] ?? 0), 2);
+            if ($needed <= 0) {
+                continue;
+            }
+            $item = $items[$id] ?? null;
+            if (! $item || ! $item->is_active) {
+                $name = $item?->name ?? 'Required ingredient';
+                throw new BusinessRuleException("{$name} is inactive or unavailable.");
+            }
+
+            $available = $item->totalAvailableBaseAmount($at);
+            if ($available + 0.001 < $needed) {
+                $unit = $item->base_unit ?: ($requirements[$id]['unit'] ?? $item->unit);
+                $needFmt = fmod($needed, 1.0) == 0.0 ? number_format($needed, 0) : number_format($needed, 2);
+                $availFmt = fmod($available, 1.0) == 0.0 ? number_format($available, 0) : number_format($available, 2);
+
+                throw new BusinessRuleException(
+                    "Insufficient stock for {$item->name}: order requires {$needFmt} {$unit}, only {$availFmt} {$unit} available."
+                );
+            }
+        }
+    }
+
+    /**
+     * Return BOM raw ingredients back to open bar stock when an order is refunded BEFORE preparation.
+     * Maintains the strict storage invariant: quantity_on_hand == Σ stock_batches.quantity_remaining == Σ stock_movements.quantity.
+     */
+    public function restoreForRefund(\App\Models\Order $order, ?User $by = null, ?Carbon $at = null): void
+    {
+        $by ??= Auth::user();
+        $at ??= now();
+
+        $ingredients = \App\Models\OrderItemIngredient::query()
+            ->whereHas('orderItem', fn ($q) => $q->where('order_id', $order->id))
+            ->whereNotNull('deducted_at')
+            ->where('quantity_used', '>', 0)
+            ->orderBy('inventory_item_id')
+            ->get();
+
+        if ($ingredients->isEmpty()) {
+            return;
+        }
+
+        $totals = $ingredients->groupBy('inventory_item_id')->map(fn ($rows) => round((float) $rows->sum('quantity_used'), 2));
+        $restoredNotes = [];
+
+        DB::transaction(function () use ($order, $ingredients, $totals, $by, $at, &$restoredNotes) {
+            foreach ($totals as $itemId => $restoreQty) {
+                $item = InventoryItem::lockForUpdate()->find($itemId);
+                if (! $item || ! $item->hasPackMeasure()) {
+                    continue;
+                }
+
+                $packSize = (float) $item->pack_size;
+                $unit = $item->base_unit;
+                $open = $item->currentUsage()->lockForUpdate()->first();
+
+                if ($open) {
+                    $cur = (float) ($open->remaining_amount ?? 0);
+                    $sum = round($cur + $restoreQty, 2);
+
+                    // If restoring crosses full pack boundaries, return whole sealed packs via adjustment_in.
+                    while ($sum > $packSize + 0.001) {
+                        $sum = round($sum - $packSize, 2);
+                        $cost = (float) ($item->batches()->latest('id')->value('unit_cost') ?? 0);
+                        $batch = StockBatch::create([
+                            'stock_in_id' => null,
+                            'inventory_item_id' => $item->id,
+                            'batch_code' => 'RFD',
+                            'quantity_received' => 1,
+                            'quantity_remaining' => 1,
+                            'unit_cost' => $cost,
+                            'created_at' => $at,
+                            'updated_at' => $at,
+                        ]);
+                        $balance = $this->changeOnHand($item, 1);
+                        $this->ledger($item, $batch, $by, 'adjustment_in', 1, $balance, $cost, $order, "Returned sealed unit from unmade refunded order {$order->order_number}", $at);
+                    }
+
+                    $open->forceFill([
+                        'initial_amount' => $open->initial_amount ?: $packSize,
+                        'remaining_amount' => min($packSize, max(0.01, $sum)),
+                        'amount_unit' => $unit,
+                        'updated_at' => $at,
+                    ])->save();
+                } else {
+                    // The order's deduction had just finished the open pack; reopen an in_use record for the restored amount.
+                    $left = $restoreQty;
+                    while ($left > $packSize + 0.001) {
+                        $left = round($left - $packSize, 2);
+                        $cost = (float) ($item->batches()->latest('id')->value('unit_cost') ?? 0);
+                        $batch = StockBatch::create([
+                            'stock_in_id' => null,
+                            'inventory_item_id' => $item->id,
+                            'batch_code' => 'RFD',
+                            'quantity_received' => 1,
+                            'quantity_remaining' => 1,
+                            'unit_cost' => $cost,
+                            'created_at' => $at,
+                            'updated_at' => $at,
+                        ]);
+                        $balance = $this->changeOnHand($item, 1);
+                        $this->ledger($item, $batch, $by, 'adjustment_in', 1, $balance, $cost, $order, "Returned sealed unit from unmade refunded order {$order->order_number}", $at);
+                    }
+
+                    if ($left > 0.001) {
+                        $lastBatchId = $item->usages()->latest('id')->value('stock_batch_id') ?? $item->batches()->latest('id')->value('id');
+                        ItemUsage::create([
+                            'inventory_item_id' => $item->id,
+                            'stock_batch_id' => $lastBatchId,
+                            'status' => ItemUsage::STATUS_IN_USE,
+                            'initial_amount' => $packSize,
+                            'remaining_amount' => min($packSize, $left),
+                            'amount_unit' => $unit,
+                            'opened_by' => $by->id,
+                            'opened_at' => $at,
+                            'notes' => "Restored from unmade refunded order {$order->order_number}",
+                            'created_at' => $at,
+                            'updated_at' => $at,
+                        ]);
+                    }
+                }
+
+                $fmt = fmod($restoreQty, 1.0) == 0.0 ? number_format($restoreQty, 0) : number_format($restoreQty, 2);
+                $restoredNotes[] = "+{$fmt} {$unit} {$item->name}";
+            }
+
+            \App\Models\OrderItemIngredient::whereIn('id', $ingredients->pluck('id'))->update(['deducted_at' => null]);
+
+            if ($restoredNotes) {
+                AuditLogger::log('inventory', 'refund_restocked',
+                    "Returned raw ingredients for unmade refunded order {$order->order_number}: ".implode(', ', $restoredNotes),
+                    $order, null, ['restored' => $restoredNotes], $by);
+            }
+        });
+    }
+
+    /**
+     * Automatically deduct raw ingredients consumed by a paid POS order from each item's open container.
+     * Auto-opens a sealed FEFO pack if none is currently open (or when the current open pack runs empty),
+     * and never blocks POS checkout if sealed storage is empty or expired.
+     */
+    public function consumeForOrder(\App\Models\Order $order, ?User $by = null, ?Carbon $at = null): void
+    {
+        $by ??= Auth::user();
+        $at ??= now();
+
+        $ingredients = \App\Models\OrderItemIngredient::query()
+            ->whereHas('orderItem', fn ($q) => $q->where('order_id', $order->id))
+            ->whereNull('deducted_at')
+            ->where('quantity_used', '>', 0)
+            ->orderBy('inventory_item_id')
+            ->get();
+
+        if ($ingredients->isEmpty()) {
+            return;
+        }
+
+        // Aggregate per inventory item inside this order (sorted by item_id to avoid deadlocks).
+        $totals = $ingredients->groupBy('inventory_item_id')->map(fn ($rows) => round((float) $rows->sum('quantity_used'), 2));
+
+        DB::transaction(function () use ($order, $ingredients, $totals, $by, $at) {
+            foreach ($totals as $itemId => $needed) {
+                $item = InventoryItem::lockForUpdate()->find($itemId);
+                if (! $item || ! $item->hasPackMeasure()) {
+                    continue;
+                }
+
+                $packSize = (float) $item->pack_size;
+                $leftToDeduct = $needed;
+                $guard = 0;
+
+                while ($leftToDeduct > 0.001 && $guard < 25) {
+                    $guard++;
+                    $open = $item->currentUsage()->lockForUpdate()->first();
+
+                    if (! $open) {
+                        // Try to auto-open 1 non-expired sealed unit via FEFO.
+                        if (! $this->hasUsableSealedBatch($item, $at)) {
+                            break;
+                        }
+                        $open = $this->openOne($item, $by, $at, "Auto-opened by POS sale {$order->order_number}", allowExpired: false);
+                        $item->refresh();
+                    }
+
+                    // Ensure open unit has initialized pack capacity.
+                    if ($open->initial_amount === null || $open->remaining_amount === null) {
+                        $open->forceFill([
+                            'initial_amount' => $packSize,
+                            'remaining_amount' => $packSize,
+                            'amount_unit' => $item->base_unit,
+                        ])->save();
+                    }
+
+                    $avail = (float) $open->remaining_amount;
+
+                    if ($avail > $leftToDeduct + 0.001) {
+                        $open->forceFill([
+                            'remaining_amount' => round($avail - $leftToDeduct, 2),
+                            'updated_at' => $at,
+                        ])->save();
+                        $leftToDeduct = 0.0;
+                    } else {
+                        // Consume everything remaining in this open unit.
+                        $leftToDeduct = round(max(0.0, $leftToDeduct - $avail), 2);
+                        $open->forceFill(['remaining_amount' => 0])->save();
+
+                        if ($leftToDeduct > 0.001 && $this->hasUsableSealedBatch($item, $at)) {
+                            // Close finished unit and loop to open the next sealed unit for overflow.
+                            $this->closeUsage($open, ItemUsage::STATUS_DEPLETED, "Auto-depleted by POS sale {$order->order_number}", $by, $at, audit: false);
+                        } else {
+                            // If depleted exactly or no more sealed stock is available, mark depleted when stock exists or leave at 0.
+                            if ($leftToDeduct <= 0.001) {
+                                $this->closeUsage($open, ItemUsage::STATUS_DEPLETED, "Auto-depleted by POS sale {$order->order_number}", $by, $at, audit: false);
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+
+            \App\Models\OrderItemIngredient::whereIn('id', $ingredients->pluck('id'))->update(['deducted_at' => $at]);
+        });
+    }
+
+    private function hasUsableSealedBatch(InventoryItem $item, Carbon $at): bool
+    {
+        if ($item->quantity_on_hand <= 0) {
+            return false;
+        }
+
+        return $item->availableBatches()
+            ->where(fn ($q) => $q->whereNull('expiry_date')->orWhere('expiry_date', '>=', $at->toDateString()))
+            ->exists();
+    }
+
+    /**
      * One line of the END-OF-SHIFT STOCK CHECK (Sales ↔ Inventory).
      *
      * Staff count the SEALED units left on the shelf for an item the shift's sales used. Nothing is
@@ -220,6 +540,7 @@ class InventoryService
         ?string $note = null,
         ?User $by = null,
         ?Carbon $at = null,
+        ?float $countedOpenAmount = null,
     ): ShiftStockCheck {
         $by ??= Auth::user();
         $at ??= now();
@@ -229,7 +550,7 @@ class InventoryService
             throw new BusinessRuleException('Counts cannot be negative.');
         }
 
-        return DB::transaction(function () use ($shift, $item, $counted, $wasted, $openFinished, $note, $by, $at, $label) {
+        return DB::transaction(function () use ($shift, $item, $counted, $wasted, $openFinished, $note, $by, $at, $label, $countedOpenAmount) {
             $item = InventoryItem::lockForUpdate()->findOrFail($item->id);
 
             $expected = (int) $item->quantity_on_hand;
@@ -237,8 +558,6 @@ class InventoryService
             if ($wasted > $missing) {
                 throw new BusinessRuleException("{$item->name}: only {$missing} {$item->unit} are missing from the shelf, so no more than {$missing} can be marked as thrown away.");
             }
-            // Oldest first: expired units that are no longer on the shelf are written off as expired —
-            // never recorded as "opened for use" in drinks. Staff-reported waste covers the rest first.
             $expiredOnBooks = (int) $item->availableBatches()->whereNotNull('expiry_date')->where('expiry_date', '<', $at->toDateString())->sum('quantity_remaining');
             $expired = min($missing, $expiredOnBooks);
             $wasted = min($wasted, $missing - $expired);
@@ -276,7 +595,6 @@ class InventoryService
                 }
             }
 
-            // Thrown away straight from storage (never opened at the bar).
             if ($wasted > 0) {
                 $left = $wasted;
                 foreach ($item->availableBatches()->lockForUpdate()->get() as $batch) {
@@ -291,7 +609,6 @@ class InventoryService
                 }
             }
 
-            // Opened for use during the shift but not recorded: open them one after another.
             for ($i = 0; $i < $opened; $i++) {
                 if ($open = $item->currentUsage()->first()) {
                     $this->closeUsage($open, ItemUsage::STATUS_DEPLETED, "Finished — recorded at the {$label}", $by, $at, audit: false);
@@ -299,17 +616,49 @@ class InventoryService
                 $this->openOne($item, $by, $at, "Opened during the shift — recorded at the {$label}", allowExpired: true);
             }
 
-            // Is the unit at the bar now empty? Only meaningful when one is open.
-            $open = $item->currentUsage()->first();
+            $open = $item->currentUsage()->lockForUpdate()->first();
             if ($open) {
-                $finished = (bool) $openFinished;
+                $packCap = (float) ($open->initial_amount ?? $item->pack_size ?? 0);
+                $expectedOpen = $open->remaining_amount !== null ? (float) $open->remaining_amount : ($packCap > 0 ? $packCap : null);
+                $openUnit = $open->amount_unit ?: $item->base_unit;
+
+                $finished = (bool) $openFinished || ($countedOpenAmount !== null && $countedOpenAmount <= 0);
+
                 if ($finished) {
+                    $countedOpen = 0.0;
+                    $openVar = $expectedOpen !== null ? round(0.0 - $expectedOpen, 2) : null;
                     $this->closeUsage($open, ItemUsage::STATUS_DEPLETED, "Empty at the {$label}", $by, $at, audit: false);
+                    $check->forceFill([
+                        'open_unit_finished' => true,
+                        'expected_open_amount' => $expectedOpen,
+                        'counted_open_amount' => $expectedOpen !== null ? $countedOpen : null,
+                        'open_variance' => $openVar,
+                        'open_unit' => $openUnit,
+                    ])->save();
+                } else {
+                    $actualOpen = ($countedOpenAmount !== null && $packCap > 0)
+                        ? min($packCap, max(0.01, round($countedOpenAmount, 2)))
+                        : $expectedOpen;
+                    $openVar = ($expectedOpen !== null && $actualOpen !== null) ? round($actualOpen - $expectedOpen, 2) : null;
+
+                    if ($actualOpen !== null && $packCap > 0) {
+                        $open->forceFill([
+                            'initial_amount' => $packCap,
+                            'remaining_amount' => $actualOpen,
+                            'amount_unit' => $openUnit,
+                            'updated_at' => $at,
+                        ])->save();
+                    }
+
+                    $check->forceFill([
+                        'open_unit_finished' => false,
+                        'expected_open_amount' => $expectedOpen,
+                        'counted_open_amount' => $actualOpen,
+                        'open_variance' => $openVar,
+                        'open_unit' => $openUnit,
+                    ])->save();
                 }
-                $check->forceFill(['open_unit_finished' => $finished])->save();
             } elseif ($openFinished === false && $counted <= $expected) {
-                // Staff say one is open at the bar, but none was ever taken out of storage in the records
-                // (and the shelf count shows none missing). Nothing is guessed — the manager is told.
                 $check->forceFill(['note' => mb_substr(trim('Staff reported an open unit at the bar that was never stocked out — recount or check for an unrecorded delivery. '.($check->note ?? '')), 0, 255)])->save();
             }
 
@@ -342,6 +691,9 @@ class InventoryService
             'inventory_item_id' => $item->id,
             'stock_batch_id' => $batch->id,
             'status' => ItemUsage::STATUS_IN_USE,
+            'initial_amount' => $item->hasPackMeasure() ? $item->pack_size : null,
+            'remaining_amount' => $item->hasPackMeasure() ? $item->pack_size : null,
+            'amount_unit' => $item->hasPackMeasure() ? $item->base_unit : null,
             'opened_by' => $by->id,
             'opened_at' => $at,
             'notes' => $notes,
@@ -365,6 +717,7 @@ class InventoryService
 
         $usage->forceFill([
             'status' => $status,
+            'remaining_amount' => $status === ItemUsage::STATUS_DEPLETED && $usage->initial_amount !== null ? 0 : $usage->remaining_amount,
             'closed_by' => $by->id,
             'closed_at' => $at,
             'notes' => $notes ?: $usage->notes,

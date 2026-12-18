@@ -161,6 +161,48 @@ class Analytics
             ->map(fn ($r) => ['name' => $r->name, 'qty' => (int) $r->qty, 'revenue' => round((float) $r->revenue, 2)]);
     }
 
+    /** Most-consumed raw ingredients from paid drink BOM deductions in the active period. */
+    public function topIngredients(int $limit = 8): Collection
+    {
+        $rows = \App\Models\OrderItemIngredient::query()
+            ->join('order_items', 'order_items.id', '=', 'order_item_ingredients.order_item_id')
+            ->join('orders', 'orders.id', '=', 'order_items.order_id')
+            ->join('inventory_items', 'inventory_items.id', '=', 'order_item_ingredients.inventory_item_id')
+            ->where('orders.payment_status', 'paid')
+            ->whereNull('orders.deleted_at')
+            ->whereBetween('orders.created_at', [$this->from, $this->to])
+            ->selectRaw('inventory_items.id, inventory_items.name, COALESCE(order_item_ingredients.unit, inventory_items.base_unit, inventory_items.unit) as unit, inventory_items.pack_size, SUM(order_item_ingredients.quantity_used) as total_used, COUNT(DISTINCT order_items.id) as drink_lines')
+            ->groupBy('inventory_items.id', 'inventory_items.name', 'order_item_ingredients.unit', 'inventory_items.base_unit', 'inventory_items.unit', 'inventory_items.pack_size')
+            ->get();
+
+        if ($rows->isEmpty()) {
+            return collect();
+        }
+
+        $items = \App\Models\InventoryItem::withTrashed()
+            ->whereIn('id', $rows->pluck('id'))
+            ->get()
+            ->keyBy('id');
+
+        return $rows->map(function ($r) use ($items) {
+            $used = round((float) $r->total_used, 2);
+            $pack = (float) ($r->pack_size ?? 0);
+            $item = $items->get($r->id);
+            $packCost = $item ? (float) $item->latestPackCost() : 0.0;
+            $estCost = $pack > 0 ? round(($used / $pack) * $packCost, 2) : 0.0;
+            $packsUsed = $pack > 0 ? round($used / $pack, 2) : null;
+
+            return [
+                'name' => $r->name,
+                'used' => $used,
+                'unit' => $r->unit,
+                'packs_used' => $packsUsed,
+                'est_cost' => $estCost,
+                'drink_lines' => (int) $r->drink_lines,
+            ];
+        })->sortByDesc('est_cost')->take($limit)->values();
+    }
+
     public function salesByCategory(): Collection
     {
         return OrderItem::query()

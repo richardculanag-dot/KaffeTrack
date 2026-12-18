@@ -6,11 +6,11 @@
         <td><div class="label">Net variance</div><div class="value {{ $total_variance < 0 ? 'neg' : '' }}">{{ peso($total_variance) }}</div></td>
     </tr>
 </table>
-<div class="note">Expected cash = starting cash + cash sales − cash refunds + cash in − cash out. Card and online payments are not kept in the drawer.</div>
+<div class="note">Expected cash = starting cash + cash sales − cash refunds + cash in − cash out. E-wallet and bank transfer payments never touch the physical cash drawer.</div>
 
 <h2>Shifts</h2>
 <table>
-    <thead><tr><th>Date</th><th>Opened / closed by</th><th class="r">Start</th><th class="r">Cash sales</th><th class="r">Card + online</th><th class="r">Refunds</th><th class="r">In / out</th><th class="r">Expected</th><th class="r">Counted</th><th class="r">Variance</th></tr></thead>
+    <thead><tr><th>Date</th><th>Opened / closed by</th><th class="r">Start</th><th class="r">Cash sales</th><th class="r">E-wallet + bank</th><th class="r">Refunds</th><th class="r">In / out</th><th class="r">Expected</th><th class="r">Counted</th><th class="r">Variance</th></tr></thead>
     <tbody>
         @forelse ($shifts as $row)
             @php $s = $row['shift']; $m = $row['summary']; @endphp
@@ -19,7 +19,7 @@
                 <td>{{ $s->opener->name }}<br><span class="muted small">{{ $s->closer?->name ?? '—' }}</span></td>
                 <td class="r">{{ peso($m['opening_cash']) }}</td>
                 <td class="r">{{ peso($m['cash_sales']) }}</td>
-                <td class="r">{{ peso($m['card_sales'] + $m['online_sales']) }}</td>
+                <td class="r">{{ peso($m['non_cash_sales']) }}</td>
                 <td class="r">{{ peso($m['cash_refunds']) }}</td>
                 <td class="r">{{ peso($m['cash_in']) }} / {{ peso($m['cash_out']) }}</td>
                 <td class="r">{{ $s->status === 'closed' ? peso($s->expected_cash) : peso($m['expected_cash']) }}</td>

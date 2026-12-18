@@ -24,10 +24,8 @@ class Order extends Model
     public const STATUS_REFUNDED = 'refunded';
 
     public const STATUSES = [
-        'pending' => 'Pending',
-        'ready' => 'Ready',
+        'pending' => 'In queue',
         'completed' => 'Completed',
-        'cancelled' => 'Cancelled',
         'refunded' => 'Refunded',
     ];
 
@@ -39,7 +37,7 @@ class Order extends Model
     /** Number of dine-in tables (Admin → Settings). The POS offers tables 1…N and the server accepts only those. */
     public static function tableCount(): int
     {
-        return max(1, min(self::MAX_TABLES, (int) Setting::get('table_count', 10)));
+        return max(1, min(self::MAX_TABLES, (int) Setting::get('table_count', 8)));
     }
 
     protected $fillable = [
@@ -123,7 +121,7 @@ class Order extends Model
 
     public function canComplete(): bool
     {
-        return $this->status === self::STATUS_READY && $this->isPaid();
+        return in_array($this->status, [self::STATUS_PENDING, self::STATUS_READY], true) && $this->isPaid();
     }
 
     public function canCancel(): bool

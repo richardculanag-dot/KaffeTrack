@@ -72,7 +72,7 @@ class CashShift extends Model
 
     /**
      * Expected cash in drawer = opening + cash sales − cash refunds + cash in − cash out.
-     * Card / online payments never touch the drawer.
+     * E-wallet and bank transfer payments never touch the physical cash drawer.
      */
     public function computeExpectedCash(): float
     {
@@ -90,11 +90,15 @@ class CashShift extends Model
         $byMethod = $this->payments()->selectRaw('method, SUM(amount) as total, COUNT(*) as count')
             ->groupBy('method')->get()->keyBy('method');
 
+        $ewallet = (float) ($byMethod['ewallet']->total ?? 0);
+        $bank = (float) ($byMethod['bank_transfer']->total ?? 0);
+
         return [
             'opening_cash' => (float) $this->opening_cash,
             'cash_sales' => (float) ($byMethod['cash']->total ?? 0),
-            'card_sales' => (float) ($byMethod['card']->total ?? 0),
-            'online_sales' => (float) ($byMethod['online']->total ?? 0),
+            'ewallet_sales' => $ewallet,
+            'bank_transfer_sales' => $bank,
+            'non_cash_sales' => round($ewallet + $bank, 2),
             'transactions' => (int) $byMethod->sum('count'),
             'cash_refunds' => (float) $this->refunds()->where('method', 'cash')->sum('amount'),
             'other_refunds' => (float) $this->refunds()->where('method', '!=', 'cash')->sum('amount'),

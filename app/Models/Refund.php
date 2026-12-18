@@ -8,12 +8,12 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 class Refund extends Model
 {
     protected $fillable = [
-        'order_id', 'payment_id', 'cash_shift_id', 'processed_by', 'approved_by', 'method', 'amount', 'reason', 'created_at', 'updated_at'
+        'order_id', 'payment_id', 'cash_shift_id', 'processed_by', 'approved_by', 'method', 'amount', 'reason', 'restock_ingredients', 'created_at', 'updated_at'
     ];
 
     protected function casts(): array
     {
-        return ['amount' => 'decimal:2'];
+        return ['amount' => 'decimal:2', 'restock_ingredients' => 'boolean'];
     }
 
     public function order(): BelongsTo

@@ -16,14 +16,14 @@ class Setting extends Model
 
     public const DEFAULTS = [
         'store_name' => 'HEIM Café',
-        'store_address' => 'Davao City, Philippines',
+        'store_address' => 'Peace Avenue, Santan St., Bangkal, Davao City, Philippines',
         'store_contact' => '',
         'store_tin' => '',
         'vat_registered' => '1',
         'vat_rate' => '12',
         'receipt_footer' => 'Thank you for visiting HEIM! Please come again.',
         'currency_symbol' => '₱',
-        'table_count' => '10',
+        'table_count' => '8',
     ];
 
     /** Read a setting (cached for the request lifecycle + 10 minutes). */
